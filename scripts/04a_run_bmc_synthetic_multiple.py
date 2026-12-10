@@ -4,9 +4,11 @@ import os
 import argparse
 import glob
 import concurrent.futures
+import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
+from src.bmc.base import BMC_RESULTS_VERSION, NOISE_MODELS
 from src.bmc.models import LinearModel, CircularModel
 from src.data.load import load_activations
 
@@ -14,6 +16,38 @@ from scripts.config import (
     DEFAULT_PROCESSED_SYNTHETIC_DIR,
     DEFAULT_BMC_SYNTHETIC_RESULTS_DIR,
 )
+
+REQUIRED_COLUMNS = (
+    "results_version",
+    "noise",
+    "s0",
+    "ground_truth",
+    "n_samples",
+    "dim",
+    "sigma2",
+    "log_bf",
+    "log_bf_bic",
+)
+
+
+def _is_current_csv(results_file, noise, s0):
+    """Return True only if results_file exists, has the required columns,
+    and matches BMC_RESULTS_VERSION, noise, and s0."""
+    if not os.path.exists(results_file):
+        return False
+    try:
+        df = pd.read_csv(results_file)
+    except (OSError, ValueError):
+        return False
+    if df.empty or not set(REQUIRED_COLUMNS).issubset(df.columns):
+        return False
+    if not (df["results_version"] == BMC_RESULTS_VERSION).all():
+        return False
+    if not (df["noise"] == noise).all():
+        return False
+    if s0 is None:
+        return bool(df["s0"].isna().all())
+    return bool(np.allclose(df["s0"].to_numpy(dtype=float), s0))
 
 
 def parse_args():
@@ -32,37 +66,60 @@ def parse_args():
         default=DEFAULT_BMC_SYNTHETIC_RESULTS_DIR,
         help="Output directory for BMC results.",
     )
+    parser.add_argument(
+        "--noise",
+        default="isotropic",
+        choices=NOISE_MODELS,
+        help="Noise covariance model: isotropic (σ²I) or diagonal.",
+    )
+    parser.add_argument(
+        "--s0",
+        type=float,
+        default=None,
+        help="Prior scale for location parameters (default: PC1 std).",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Recompute even if an up-to-date results CSV already exists.",
+    )
     return parser.parse_args()
 
 
-def process_single_file(activation_file):
+def process_single_file(activation_file, noise="isotropic", s0=None):
     """Worker function to process a single activation file and compute BF."""
     data_filename = os.path.basename(activation_file).replace(".npz", "")
 
-    # Get ground truth and dimension from filename
     file_parts = data_filename.split("_")
-    # Load activations
     data = load_activations(activation_file)
     activations = data["activations"]
     # Fit linear model
-    linear_model = LinearModel()
-    linear_model.fit(X=activations)
+    linear_model = LinearModel(s0=s0, noise=noise)
+    linear_params = linear_model.fit(X=activations)
     # Fit circular model
-    circular_model = CircularModel()
-    circular_model.fit(X=activations)
-    # Compute Bayes Factor
+    circular_model = CircularModel(s0=s0, noise=noise)
+    circular_params = circular_model.fit(X=activations)
+    # Compute Bayes Factors
     log_bf = linear_model.log_evidence - circular_model.log_evidence
-    # Return a dictionary of the results
+    log_bf_bic = linear_model.log_evidence_bic(
+        activations, linear_params
+    ) - circular_model.log_evidence_bic(activations, circular_params)
     return {
+        "results_version": BMC_RESULTS_VERSION,
+        "noise": noise,
+        "s0": np.nan if s0 is None else s0,
         "ground_truth": file_parts[0],
         "n_samples": activations.shape[0],
         "dim": int(file_parts[2].replace("d", "")),
         "sigma2": data["sigma2"].item(),
         "log_bf": log_bf,
+        "log_bf_bic": log_bf_bic,
     }
 
 
-def process_activations_to_dataframe(activation_files):
+def process_activations_to_dataframe(
+    activation_files, noise="isotropic", s0=None
+):
     """Process activation files in parallel, compute log BF"""
     if not activation_files:
         print("No activation files found. Exiting.")
@@ -72,7 +129,8 @@ def process_activations_to_dataframe(activation_files):
 
     with concurrent.futures.ProcessPoolExecutor() as executor:
         futures = [
-            executor.submit(process_single_file, f) for f in activation_files
+            executor.submit(process_single_file, f, noise, s0)
+            for f in activation_files
         ]
         with tqdm(
             total=len(futures), desc="Processing synthetic datasets"
@@ -86,7 +144,6 @@ def process_activations_to_dataframe(activation_files):
                 finally:
                     pbar.update(1)
 
-    # Convert list to DataFrame and save to CSV
     return pd.DataFrame(log_bf_list)
 
 
@@ -99,32 +156,27 @@ def main():
     args = parse_args()
     print(f"Input directory: {args.input_dir}")
     print(f"Output directory: {args.out}")
-    # Create output directory if it doesn't exist
     os.makedirs(args.out, exist_ok=True)
-    # Check if results CSV already exists
     results_file = os.path.join(args.out, "bmc_results.csv")
-    if os.path.exists(results_file):
-        print(f"Results file found at {results_file}. Loading directly...")
+    if not args.force and _is_current_csv(results_file, args.noise, args.s0):
+        print(f"Up-to-date results found at {results_file}. Loading...")
         log_bf_df = pd.read_csv(results_file)
     else:
-        # Find all processed activation files in the input directory
         activation_files = glob.glob(os.path.join(args.input_dir, "*.npz"))
-        log_bf_df = process_activations_to_dataframe(activation_files)
-        # If no files were found, exit
+        log_bf_df = process_activations_to_dataframe(
+            activation_files, noise=args.noise, s0=args.s0
+        )
         if log_bf_df is None:
             return
         log_bf_df.to_csv(results_file, index=False)
 
-    # Output summary statistics (for same ground truth, n_samples, dim, sigma2)
     print("\nSummary Statistics:")
     dataset_columns = ["ground_truth", "n_samples", "dim", "sigma2"]
-    # Group by the dataset columns and calculate the mean of log_bf
     summary_df = (
         log_bf_df.groupby(dataset_columns)["log_bf"]
         .agg(["mean", "sem", "count"])
         .reset_index()
     )
-    # Rename the columns for clarity
     summary_df = summary_df.rename(
         columns={
             "mean": "avg_log_bf",

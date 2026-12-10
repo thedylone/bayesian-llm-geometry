@@ -7,6 +7,7 @@ import numpy as np
 
 import matplotlib.pyplot as plt
 
+from src.bmc.base import BMC_RESULTS_VERSION
 from src.vis.plot_helpers import (
     configure_plotting,
     save_fig,
@@ -23,23 +24,35 @@ from scripts.config import (
 
 
 def load_bmc_params(result_file):
-    """Load BMC parameters from the explicit array schema."""
-    data = np.load(result_file)
-    return {
-        "linear": {
-            "mu": data["linear_mu"],
-            "w": data["linear_w"],
-            "sigma2": data["linear_sigma2"],
-            "log_mls": data["linear_log_mls"],
-        },
-        "circular": {
-            "mu": data["circular_mu"],
-            "W": data["circular_W"],
-            "sigma2": data["circular_sigma2"],
-            "log_mls": data["circular_log_mls"],
-        },
-        "log_bf": data["log_bf"],
-    }
+    """Load BMC parameters, refusing stale files from older schema versions."""
+    with np.load(result_file) as data:
+        version = (
+            int(data["results_version"])
+            if "results_version" in data
+            else None
+        )
+        if version != BMC_RESULTS_VERSION:
+            raise ValueError(
+                f"{result_file} was written with results_version={version!r} "
+                f"(expected {BMC_RESULTS_VERSION}); re-run "
+                "scripts/04_run_bmc.py to recompute with the updated Laplace "
+                "evidence."
+            )
+        return {
+            "linear": {
+                "mu": data["linear_mu"],
+                "w": data["linear_w"],
+                "sigma2": data["linear_sigma2"],
+                "log_posteriors": data["linear_log_posteriors"],
+            },
+            "circular": {
+                "mu": data["circular_mu"],
+                "W": data["circular_W"],
+                "sigma2": data["circular_sigma2"],
+                "log_posteriors": data["circular_log_posteriors"],
+            },
+            "log_bf": data["log_bf"],
+        }
 
 
 def parse_args():
@@ -115,14 +128,14 @@ def main():
         )
         save_fig(fig, save_dir, "fitted_bmc_2d")
 
-        # Plot training log marginal likelihoods
+        # Plot training log posteriors
         fig, ax = plt.subplots()
         plot_bmc_training(
-            bmc_params["linear"]["log_mls"],
-            bmc_params["circular"]["log_mls"],
+            bmc_params["linear"]["log_posteriors"],
+            bmc_params["circular"]["log_posteriors"],
             ax=ax,
         )
-        save_fig(fig, save_dir, "training_log_mls")
+        save_fig(fig, save_dir, "training_log_posterior")
 
 
 if __name__ == "__main__":
