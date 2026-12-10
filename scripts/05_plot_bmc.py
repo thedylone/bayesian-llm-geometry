@@ -25,18 +25,28 @@ from scripts.config import (
 def load_bmc_params(result_file):
     """Load BMC parameters from the explicit array schema."""
     data = np.load(result_file)
+    lin_hist = (
+        data["linear_log_posteriors"]
+        if "linear_log_posteriors" in data
+        else data["linear_log_mls"]
+    )
+    circ_hist = (
+        data["circular_log_posteriors"]
+        if "circular_log_posteriors" in data
+        else data["circular_log_mls"]
+    )
     return {
         "linear": {
             "mu": data["linear_mu"],
             "w": data["linear_w"],
             "sigma2": data["linear_sigma2"],
-            "log_mls": data["linear_log_mls"],
+            "log_posteriors": lin_hist,
         },
         "circular": {
             "mu": data["circular_mu"],
             "W": data["circular_W"],
             "sigma2": data["circular_sigma2"],
-            "log_mls": data["circular_log_mls"],
+            "log_posteriors": circ_hist,
         },
         "log_bf": data["log_bf"],
     }
@@ -115,14 +125,14 @@ def main():
         )
         save_fig(fig, save_dir, "fitted_bmc_2d")
 
-        # Plot training log marginal likelihoods
+        # Plot training log posteriors
         fig, ax = plt.subplots()
         plot_bmc_training(
-            bmc_params["linear"]["log_mls"],
-            bmc_params["circular"]["log_mls"],
+            bmc_params["linear"]["log_posteriors"],
+            bmc_params["circular"]["log_posteriors"],
             ax=ax,
         )
-        save_fig(fig, save_dir, "training_log_mls")
+        save_fig(fig, save_dir, "training_log_posterior")
 
 
 if __name__ == "__main__":

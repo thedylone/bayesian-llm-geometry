@@ -7,6 +7,7 @@ import concurrent.futures
 import pandas as pd
 from tqdm import tqdm
 
+from src.bmc.base import NOISE_MODELS
 from src.bmc.models import LinearModel, CircularModel
 from src.data.load import load_activations
 
@@ -32,10 +33,22 @@ def parse_args():
         default=DEFAULT_BMC_SYNTHETIC_RESULTS_DIR,
         help="Output directory for BMC results.",
     )
+    parser.add_argument(
+        "--noise",
+        default="isotropic",
+        choices=NOISE_MODELS,
+        help="Noise covariance model: isotropic (σ²I) or diagonal.",
+    )
+    parser.add_argument(
+        "--s0",
+        type=float,
+        default=None,
+        help="Prior scale for location parameters (default: PC1 std).",
+    )
     return parser.parse_args()
 
 
-def process_single_file(activation_file):
+def process_single_file(activation_file, noise="isotropic", s0=None):
     """Worker function to process a single activation file and compute BF."""
     data_filename = os.path.basename(activation_file).replace(".npz", "")
 
@@ -45,13 +58,16 @@ def process_single_file(activation_file):
     data = load_activations(activation_file)
     activations = data["activations"]
     # Fit linear model
-    linear_model = LinearModel()
-    linear_model.fit(X=activations)
+    linear_model = LinearModel(s0=s0, noise=noise)
+    linear_params = linear_model.fit(X=activations)
     # Fit circular model
-    circular_model = CircularModel()
-    circular_model.fit(X=activations)
-    # Compute Bayes Factor
+    circular_model = CircularModel(s0=s0, noise=noise)
+    circular_params = circular_model.fit(X=activations)
+    # Compute Bayes Factors
     log_bf = linear_model.log_evidence - circular_model.log_evidence
+    log_bf_bic = linear_model.log_evidence_bic(
+        activations, linear_params
+    ) - circular_model.log_evidence_bic(activations, circular_params)
     # Return a dictionary of the results
     return {
         "ground_truth": file_parts[0],
@@ -59,10 +75,13 @@ def process_single_file(activation_file):
         "dim": int(file_parts[2].replace("d", "")),
         "sigma2": data["sigma2"].item(),
         "log_bf": log_bf,
+        "log_bf_bic": log_bf_bic,
     }
 
 
-def process_activations_to_dataframe(activation_files):
+def process_activations_to_dataframe(
+    activation_files, noise="isotropic", s0=None
+):
     """Process activation files in parallel, compute log BF"""
     if not activation_files:
         print("No activation files found. Exiting.")
@@ -72,7 +91,8 @@ def process_activations_to_dataframe(activation_files):
 
     with concurrent.futures.ProcessPoolExecutor() as executor:
         futures = [
-            executor.submit(process_single_file, f) for f in activation_files
+            executor.submit(process_single_file, f, noise, s0)
+            for f in activation_files
         ]
         with tqdm(
             total=len(futures), desc="Processing synthetic datasets"
@@ -109,7 +129,9 @@ def main():
     else:
         # Find all processed activation files in the input directory
         activation_files = glob.glob(os.path.join(args.input_dir, "*.npz"))
-        log_bf_df = process_activations_to_dataframe(activation_files)
+        log_bf_df = process_activations_to_dataframe(
+            activation_files, noise=args.noise, s0=args.s0
+        )
         # If no files were found, exit
         if log_bf_df is None:
             return

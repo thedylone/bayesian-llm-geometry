@@ -117,29 +117,31 @@ def plot_bmc_scatter(
     return ax
 
 
-def plot_bmc_training(linear_log_mls, circular_log_mls, *, ax=None):
-    """Plot the training log marginal likelihoods for BMC.
+def plot_bmc_training(
+    linear_log_posteriors, circular_log_posteriors, *, ax=None
+):
+    """Plot the EM log-posterior trajectories for BMC.
 
     Args:
-        linear_log_mls: Array of log marginal likelihoods for linear model.
-        circular_log_mls: Array of log marginal likelihoods for circular model.
+        linear_log_posteriors: Array of log-posteriors for the linear model.
+        circular_log_posteriors: Array of log-posteriors for the circular model.
         ax: Optional Matplotlib axis to plot on.
     """
     if ax is None:
         _, ax = plt.subplots()
     ax.plot(
-        linear_log_mls,
+        linear_log_posteriors,
         label="Linear model",
         color=C_LINEAR,
         lw=3,
     )
     ax.plot(
-        circular_log_mls,
+        circular_log_posteriors,
         label="Circular model",
         color=C_CIRCULAR,
         lw=3,
     )
     ax.set_xlabel("EM iteration")
-    ax.set_ylabel(r"$\log\, p(\mathbf{X} \mid \hat{\theta})$")
+    ax.set_ylabel(r"$\log\, p(\mathbf{X}, \hat{\theta})$")
     ax.legend()
     return ax
