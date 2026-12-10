@@ -317,7 +317,7 @@ def main():
     dataset_columns = ["ground_truth", "n_samples", "dim", "sigma2"]
     summary_df = (
         eval_df.groupby(dataset_columns)[list(METRIC_COLUMNS)]
-        .agg(["mean", "sem", "count"])
+        .agg(["mean", "std", "count"])
         .reset_index()
     )
     print(summary_df)

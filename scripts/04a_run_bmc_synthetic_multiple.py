@@ -172,13 +172,13 @@ def main():
     dataset_columns = ["ground_truth", "n_samples", "dim", "sigma2"]
     summary_df = (
         log_bf_df.groupby(dataset_columns)["log_bf"]
-        .agg(["mean", "sem", "count"])
+        .agg(["mean", "std", "count"])
         .reset_index()
     )
     summary_df = summary_df.rename(
         columns={
             "mean": "avg_log_bf",
-            "sem": "err_log_bf",
+            "std": "std_log_bf",
             "count": "n_datasets",
         }
     )

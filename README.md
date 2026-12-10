@@ -93,7 +93,7 @@ Useful flags on `04_run_bmc.py` and `04a_run_bmc_synthetic_multiple.py`:
 - `--s0 FLOAT`: prior scale for location parameters (default: standard deviation along PC1).
 - `--force`: recompute even when up-to-date cached results exist.
 
-`04a_run_bmc_synthetic_multiple.py` runs BMC across multiple synthetic datasets and summarises mean ± SEM log Bayes Factors across seeds.
+`04a_run_bmc_synthetic_multiple.py` runs BMC across multiple synthetic datasets and summarises mean ± SD log Bayes Factors across seeds.
 
 ### Step 3: Train Sparse Autoencoders
 
