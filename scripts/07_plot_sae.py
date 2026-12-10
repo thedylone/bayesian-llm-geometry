@@ -17,6 +17,7 @@ from src.vis.sae import (
     plot_recovered_angles_polar,
     plot_recovered_angles_strip,
 )
+from src.sae.base import SAE_RESULTS_VERSION
 from src.sae.models import SparseLinearAE, SparseCircularAE
 from src.data.load import load_activations
 
@@ -63,6 +64,23 @@ def parse_args():
     return parser.parse_args()
 
 
+def load_sae_results(result_file):
+    """Load SAE/SCAE results, refusing stale files from older versions."""
+    results = np.load(result_file, allow_pickle=True)
+    version = (
+        int(results["results_version"])
+        if "results_version" in results
+        else None
+    )
+    if version != SAE_RESULTS_VERSION:
+        raise ValueError(
+            f"{result_file} was written with results_version={version!r} "
+            f"(expected {SAE_RESULTS_VERSION}); re-run scripts/06_train_sae.py "
+            "to retrain under the updated constraints and per-coordinate L1."
+        )
+    return results
+
+
 def main():
     """Plot SAE results for LLM activations."""
     args = parse_args()
@@ -81,7 +99,7 @@ def main():
         data = load_activations(data_file)
         # Load SAE results
         result_file = os.path.join(args.in_results, f"{data_filename}_sae.npz")
-        results = np.load(result_file, allow_pickle=True)
+        results = load_sae_results(result_file)
         sae = SparseLinearAE.load_checkpoint(results["sae_params"].item())
         scae = SparseCircularAE.load_checkpoint(results["scae_params"].item())
 
