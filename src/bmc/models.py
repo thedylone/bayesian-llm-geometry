@@ -109,18 +109,6 @@ class LinearModel(Model):
 
         return -0.5 * (N * (log_det + m * math.log(2 * math.pi)) + quad)
 
-    def closed_form_mle(self, X):
-        """Closed-form MLE parameters for the isotropic linear model."""
-        N, _ = X.shape
-        mu = np.mean(X, axis=0)
-        X_centered = X - mu
-        cov = X_centered.T @ X_centered / N
-        eigvals, eigvecs = np.linalg.eigh(cov)
-        idx = np.argsort(eigvals)[::-1]
-        sigma2 = float(np.mean(eigvals[idx[1:]]))
-        w = eigvecs[:, idx[0]] * np.sqrt(max(eigvals[idx[0]] - sigma2, 0.0))
-        return {"mu": mu, "w": w, "sigma2": sigma2}
-
     def _initial_params(self, X):
         """One start: mu the data mean, w along the first PC with its
         standard deviation, sigma2 the mean variance (the variance of

@@ -28,6 +28,11 @@ DEFAULT_S_ELL = 10.0
 NOISE_MODELS = ("isotropic", "diagonal")
 """Noise covariances: σ² I, or diag(σ_1², ..., σ_m²)."""
 
+BMC_RESULTS_VERSION = 2
+"""Schema/methodology version for saved BMC result files. Results written
+before normalised priors, MAP EM, full Hessian, and O(2) symmetry fixes
+have no results_version field and must be recomputed."""
+
 
 def data_scale(X):
     """Standard deviation of the data along its first principal component.

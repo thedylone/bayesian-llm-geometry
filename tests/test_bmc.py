@@ -239,3 +239,93 @@ def test_bmc_recovers_synthetic_geometry():
     lin.fit(X_circ)
     circ.fit(X_circ)
     assert lin.log_evidence - circ.log_evidence < -10.0
+
+
+@pytest.mark.parametrize(
+    "model, n_loc",
+    [
+        (LinearModel(noise="diagonal"), 2 * 5),
+        (CircularModel(noise="diagonal"), 3 * 5),
+    ],
+    ids=repr,
+)
+def test_diagonal_noise_parameter_vector(model, n_loc):
+    """Diagonal noise has m log σ_i entries in θ, adding m - 1 parameters."""
+    m = 5
+    isotropic = type(model)()
+    assert model.n_params(m) == isotropic.n_params(m) + m - 1
+    assert model.n_params(m) == n_loc + m
+
+    rng = np.random.default_rng(0)
+    X = rng.standard_normal((20, m))
+    model.set_prior(X)
+    params = model._initial_params(X)[-1]
+    sigma2 = np.linspace(0.1, 0.5, m)
+    params = {**params, "sigma2": sigma2}
+    theta = model._pack(params)
+    assert len(theta) == model.n_params(m)
+    unpacked = _params(model, theta)
+    np.testing.assert_allclose(unpacked["sigma2"], sigma2)
+    assert np.isfinite(model.log_prior(params))
+    with pytest.raises(ValueError, match="sigma2"):
+        model._pack({**params, "sigma2": 0.3})
+    with pytest.raises(ValueError, match="sigma2"):
+        isotropic._pack({**params, "sigma2": sigma2})
+    with pytest.raises(ValueError, match="noise"):
+        type(model)(noise="full")
+
+
+def _anisotropic(clean, sigma2, seed):
+    rng = np.random.default_rng(seed)
+    return clean + rng.standard_normal(clean.shape) * np.sqrt(sigma2)
+
+
+def test_diagonal_noise_recovers_variances_linear():
+    N, sigma2 = 2000, np.array([0.02, 0.05, 0.1, 0.2, 0.4])
+    z = np.random.default_rng(10).standard_normal(N)
+    X = _anisotropic(1.0 + np.outer(z, np.ones(5)), sigma2, seed=0)
+    diagonal, isotropic = LinearModel(noise="diagonal"), LinearModel()
+    params = diagonal.fit(X)
+    isotropic.fit(X)
+    np.testing.assert_allclose(params["sigma2"], sigma2, rtol=0.15)
+    np.testing.assert_allclose(np.abs(params["w"]), 1.0, rtol=0.1)
+    assert diagonal.log_evidence > isotropic.log_evidence + 100
+
+
+def test_diagonal_noise_recovers_variances_circular():
+    N, sigma2 = 1000, np.array([0.01, 0.04, 0.16, 0.64])
+    z = np.random.default_rng(10).uniform(0, 2 * np.pi, N)
+    W = np.zeros((4, 2))
+    W[0, 0] = W[1, 1] = 2.0
+    W[2, 0] = 1.0
+    clean = 1.0 + np.stack([np.cos(z), np.sin(z)], axis=1) @ W.T
+    X = _anisotropic(clean, sigma2, seed=0)
+    diagonal, isotropic = CircularModel(noise="diagonal"), CircularModel()
+    params = diagonal.fit(X)
+    isotropic.fit(X)
+    np.testing.assert_allclose(params["sigma2"], sigma2, rtol=0.15)
+    assert diagonal.log_evidence > isotropic.log_evidence + 100
+
+
+def test_stale_bmc_results_are_rejected(tmp_path):
+    import importlib
+
+    run_bmc = importlib.import_module("scripts.04_run_bmc")
+    plot_bmc = importlib.import_module("scripts.05_plot_bmc")
+
+    stale = tmp_path / "old_bmc.npz"
+    np.savez(
+        stale,
+        log_bf=np.asarray(1.0),
+        linear_mu=np.zeros(3),
+        linear_w=np.ones(3),
+        linear_sigma2=np.asarray(0.1),
+        linear_log_mls=np.array([-10.0]),
+        circular_mu=np.zeros(3),
+        circular_W=np.ones((3, 2)),
+        circular_sigma2=np.asarray(0.1),
+        circular_log_mls=np.array([-10.0]),
+    )
+    assert not run_bmc._is_current_result(str(stale), "isotropic", None)
+    with pytest.raises(ValueError, match="results_version"):
+        plot_bmc.load_bmc_params(str(stale))

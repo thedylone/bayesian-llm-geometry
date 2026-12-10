@@ -7,6 +7,7 @@ import numpy as np
 
 import matplotlib.pyplot as plt
 
+from src.bmc.base import BMC_RESULTS_VERSION
 from src.vis.plot_helpers import (
     configure_plotting,
     save_fig,
@@ -23,33 +24,35 @@ from scripts.config import (
 
 
 def load_bmc_params(result_file):
-    """Load BMC parameters from the explicit array schema."""
-    data = np.load(result_file)
-    lin_hist = (
-        data["linear_log_posteriors"]
-        if "linear_log_posteriors" in data
-        else data["linear_log_mls"]
-    )
-    circ_hist = (
-        data["circular_log_posteriors"]
-        if "circular_log_posteriors" in data
-        else data["circular_log_mls"]
-    )
-    return {
-        "linear": {
-            "mu": data["linear_mu"],
-            "w": data["linear_w"],
-            "sigma2": data["linear_sigma2"],
-            "log_posteriors": lin_hist,
-        },
-        "circular": {
-            "mu": data["circular_mu"],
-            "W": data["circular_W"],
-            "sigma2": data["circular_sigma2"],
-            "log_posteriors": circ_hist,
-        },
-        "log_bf": data["log_bf"],
-    }
+    """Load BMC parameters, refusing stale files from older schema versions."""
+    with np.load(result_file) as data:
+        version = (
+            int(data["results_version"])
+            if "results_version" in data
+            else None
+        )
+        if version != BMC_RESULTS_VERSION:
+            raise ValueError(
+                f"{result_file} was written with results_version={version!r} "
+                f"(expected {BMC_RESULTS_VERSION}); re-run "
+                "scripts/04_run_bmc.py to recompute with the updated Laplace "
+                "evidence."
+            )
+        return {
+            "linear": {
+                "mu": data["linear_mu"],
+                "w": data["linear_w"],
+                "sigma2": data["linear_sigma2"],
+                "log_posteriors": data["linear_log_posteriors"],
+            },
+            "circular": {
+                "mu": data["circular_mu"],
+                "W": data["circular_W"],
+                "sigma2": data["circular_sigma2"],
+                "log_posteriors": data["circular_log_posteriors"],
+            },
+            "log_bf": data["log_bf"],
+        }
 
 
 def parse_args():
