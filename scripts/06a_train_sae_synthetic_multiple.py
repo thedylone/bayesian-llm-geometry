@@ -6,9 +6,11 @@ import argparse
 import glob
 import concurrent.futures
 import queue
+import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
+from src.sae.base import SAE_RESULTS_VERSION
 from src.sae.models import ACTIVATIONS, SparseLinearAE, SparseCircularAE
 from src.data.load import load_activations
 
@@ -19,6 +21,51 @@ from scripts.config import (
     TRAINING_CONFIG,
     DEFAULT_MAX_CONCURRENT_MODELS,
 )
+
+METRIC_COLUMNS = (
+    "sae_loss",
+    "sae_mse",
+    "sae_nmse",
+    "sae_l1",
+    "sae_L0",
+    "scae_loss",
+    "scae_mse",
+    "scae_nmse",
+    "scae_l1",
+    "scae_L0",
+)
+
+REQUIRED_COLUMNS = (
+    "results_version",
+    "l1_coeff",
+    "activation",
+    "k_active",
+    "ground_truth",
+    "n_samples",
+    "dim",
+    "sigma2",
+    *METRIC_COLUMNS,
+)
+
+
+def _is_current_csv(results_file, l1_coeff, activation, k_active):
+    """Return True only if results_file exists, has all REQUIRED_COLUMNS,
+    and matches SAE_RESULTS_VERSION and the run hyperparameters."""
+    if not os.path.exists(results_file):
+        return False
+    try:
+        df = pd.read_csv(results_file)
+    except (OSError, ValueError):
+        return False
+    if df.empty or not set(REQUIRED_COLUMNS).issubset(df.columns):
+        return False
+    if not (df["results_version"] == SAE_RESULTS_VERSION).all():
+        return False
+    if not (df["activation"] == activation).all():
+        return False
+    if not (df["k_active"] == (k_active or 0)).all():
+        return False
+    return bool(np.allclose(df["l1_coeff"].to_numpy(dtype=float), l1_coeff))
 
 
 def parse_args():
@@ -67,6 +114,11 @@ def parse_args():
         default=DEFAULT_MAX_CONCURRENT_MODELS,
         help="Maximum number of models to train simultaneously.",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Recompute even if up-to-date cached CSVs already exist.",
+    )
     return parser.parse_args()
 
 
@@ -77,12 +129,18 @@ def process_single_file(
     config,
     model_kwargs,
     pbar_pos=1,
+    force=False,
 ):
     """Worker function to process a single activation file and compute metrics."""
     data_filename = os.path.basename(activation_file).replace(".npz", "")
 
     results_file = os.path.join(out_dir, f"{data_filename}_results.csv")
-    if os.path.exists(results_file):
+    if not force and _is_current_csv(
+        results_file,
+        config.l1_coeff,
+        model_kwargs["activation"],
+        model_kwargs["k_active"],
+    ):
         return pd.read_csv(results_file).to_dict(orient="records")[0]
 
     file_parts = data_filename.split("_")
@@ -109,6 +167,10 @@ def process_single_file(
     scae_eval = scae.evaluate_np(X, config=config)
 
     row = {
+        "results_version": SAE_RESULTS_VERSION,
+        "l1_coeff": config.l1_coeff,
+        "activation": model_kwargs["activation"],
+        "k_active": model_kwargs["k_active"] or 0,
         "ground_truth": file_parts[0],
         "n_samples": X.shape[0],
         "dim": int(file_parts[2].replace("d", "")),
@@ -135,6 +197,7 @@ def process_single_file_with_queue(
     config,
     model_kwargs,
     pos_queue,
+    force=False,
 ):
     """Worker wrapper using a progress-bar position queue."""
     worker_pos = pos_queue.get()
@@ -146,6 +209,7 @@ def process_single_file_with_queue(
             config,
             model_kwargs,
             pbar_pos=worker_pos,
+            force=force,
         )
     finally:
         pos_queue.put(worker_pos)
@@ -159,6 +223,7 @@ def process_activations_to_dataframe(
     model_kwargs,
     *,
     max_concurrent_models=DEFAULT_MAX_CONCURRENT_MODELS,
+    force=False,
 ):
     """Process activation files in parallel and collect evaluation metrics."""
     if not activation_files:
@@ -182,6 +247,7 @@ def process_activations_to_dataframe(
                 config,
                 model_kwargs,
                 pos_queue,
+                force,
             )
             for f in activation_files
         ]
@@ -216,8 +282,10 @@ def main():
     }
 
     results_file = os.path.join(args.out, "sae_results.csv")
-    if os.path.exists(results_file):
-        print(f"Results file found at {results_file}. Loading directly...")
+    if not args.force and _is_current_csv(
+        results_file, args.l1_coeff, args.activation, args.k_active
+    ):
+        print(f"Up-to-date results found at {results_file}. Loading...")
         eval_df = pd.read_csv(results_file)
     else:
         activation_files = glob.glob(os.path.join(args.input_dir, "*.npz"))
@@ -228,6 +296,7 @@ def main():
             config,
             model_kwargs,
             max_concurrent_models=args.max_concurrent_models,
+            force=args.force,
         )
         if eval_df is None:
             return
@@ -235,24 +304,8 @@ def main():
 
     print("\nSummary Statistics:")
     dataset_columns = ["ground_truth", "n_samples", "dim", "sigma2"]
-    metric_cols = [
-        c
-        for c in (
-            "sae_loss",
-            "sae_mse",
-            "sae_nmse",
-            "sae_l1",
-            "sae_L0",
-            "scae_loss",
-            "scae_mse",
-            "scae_nmse",
-            "scae_l1",
-            "scae_L0",
-        )
-        if c in eval_df.columns
-    ]
     summary_df = (
-        eval_df.groupby(dataset_columns)[metric_cols]
+        eval_df.groupby(dataset_columns)[list(METRIC_COLUMNS)]
         .agg(["mean", "sem", "count"])
         .reset_index()
     )

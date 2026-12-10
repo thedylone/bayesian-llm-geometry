@@ -6,6 +6,7 @@ import argparse
 import glob
 import numpy as np
 
+from src.sae.base import SAE_RESULTS_VERSION
 from src.sae.heldout import cross_validate
 from src.sae.models import ACTIVATIONS, SparseLinearAE, SparseCircularAE
 from src.data.load import load_activations
@@ -16,6 +17,27 @@ from scripts.config import (
     DEFAULT_NUM_FEATURES,
     TRAINING_CONFIG,
 )
+
+
+def _is_current_result(result_file, l1_coeff, activation, k_active):
+    """Return True only if result_file exists and matches SAE_RESULTS_VERSION
+    and the requested training/model settings."""
+    if not os.path.exists(result_file):
+        return False
+    try:
+        with np.load(result_file, allow_pickle=True) as cached:
+            if (
+                "results_version" not in cached
+                or int(cached["results_version"]) != SAE_RESULTS_VERSION
+            ):
+                return False
+            if str(cached["activation"]) != activation:
+                return False
+            if int(cached["k_active"]) != (k_active or 0):
+                return False
+            return bool(np.isclose(float(cached["l1_coeff"]), l1_coeff))
+    except (OSError, KeyError, ValueError):
+        return False
 
 
 def parse_args():
@@ -64,6 +86,11 @@ def parse_args():
         default=0,
         help="If >= 2, also compute held-out k-fold CV metrics.",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Recompute even if up-to-date results already exist.",
+    )
     return parser.parse_args()
 
 
@@ -91,8 +118,10 @@ def main():
     for activation_file in activation_files:
         data_filename = os.path.basename(activation_file).replace(".npz", "")
         result_file = os.path.join(args.out, f"{data_filename}_sae.npz")
-        if os.path.exists(result_file):
-            print(f"Results for {data_filename} already exist. Skipping.")
+        if not args.force and _is_current_result(
+            result_file, args.l1_coeff, args.activation, args.k_active
+        ):
+            print(f"Up-to-date results for {data_filename} exist. Skipping.")
             continue
         print(f"Training SAE/SCAE on {data_filename}...")
         data = load_activations(activation_file)
@@ -149,6 +178,10 @@ def main():
 
         np.savez(
             result_file,
+            results_version=np.asarray(SAE_RESULTS_VERSION),
+            l1_coeff=np.asarray(args.l1_coeff),
+            activation=np.asarray(args.activation),
+            k_active=np.asarray(args.k_active or 0),
             sae_params=sae.model_params(),
             sae_history=sae_history,
             sae_eval=sae_eval,

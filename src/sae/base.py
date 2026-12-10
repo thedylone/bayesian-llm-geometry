@@ -49,6 +49,10 @@ class Encoding:
 
 BATCH_METRICS = ("loss", "mse", "l1", "sparsity", "L0")
 ATOM_METRICS = ("dead_fraction", "resampled")
+SAE_RESULTS_VERSION = 2
+"""Schema/methodology version for saved SAE/SCAE result files. Results
+written before unit-norm/Stiefel constraints, per-coordinate L1, and
+dead-atom resampling have no results_version field and must be recomputed."""
 OPTIMISER_BUFFERS = (
     "exp_avg",
     "exp_avg_sq",
