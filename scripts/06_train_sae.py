@@ -1,11 +1,13 @@
 """Train Sparse Autoencoders on LLM activations."""
 
+import dataclasses
 import os
 import argparse
 import glob
 import numpy as np
 
-from src.sae.models import SparseLinearAE, SparseCircularAE
+from src.sae.heldout import cross_validate
+from src.sae.models import ACTIVATIONS, SparseLinearAE, SparseCircularAE
 from src.data.load import load_activations
 
 from scripts.config import (
@@ -38,6 +40,30 @@ def parse_args():
         default=DEFAULT_NUM_FEATURES,
         help="Number of features for the Sparse Autoencoder.",
     )
+    parser.add_argument(
+        "--l1-coeff",
+        type=float,
+        default=TRAINING_CONFIG.l1_coeff,
+        help="L1 sparsity weight (divided by ambient dimension m).",
+    )
+    parser.add_argument(
+        "--activation",
+        default="relu",
+        choices=ACTIVATIONS,
+        help="Sparsity mechanism: relu (with L1) or topk.",
+    )
+    parser.add_argument(
+        "--k-active",
+        type=int,
+        default=None,
+        help="Active features per input when --activation=topk.",
+    )
+    parser.add_argument(
+        "--cv-folds",
+        type=int,
+        default=0,
+        help="If >= 2, also compute held-out k-fold CV metrics.",
+    )
     return parser.parse_args()
 
 
@@ -50,54 +76,86 @@ def main():
     args = parse_args()
     print(f"Input directory: {args.input_dir}")
     print(f"Output directory: {args.out}")
-    # Create output directory if it doesn't exist
     os.makedirs(args.out, exist_ok=True)
-    # Find all processed activation files in the input directory
     activation_files = glob.glob(os.path.join(args.input_dir, "*.npz"))
     if not activation_files:
         print(f"No activation files found in {args.input_dir}. Exiting.")
         return
 
+    config = dataclasses.replace(TRAINING_CONFIG, l1_coeff=args.l1_coeff)
+    model_kwargs = {
+        "activation": args.activation,
+        "k_active": args.k_active,
+    }
+
     for activation_file in activation_files:
         data_filename = os.path.basename(activation_file).replace(".npz", "")
         result_file = os.path.join(args.out, f"{data_filename}_sae.npz")
-        # Check if the result file already exists
         if os.path.exists(result_file):
             print(f"Results for {data_filename} already exist. Skipping.")
             continue
         print(f"Training SAE/SCAE on {data_filename}...")
-        # Load activations
         data = load_activations(activation_file)
-        input_dim = data["activations"].shape[1]
-        # Train SAE
+        X = data["activations"]
+        input_dim = X.shape[1]
+        groups = data.get("template_ids")
+
+        # Train and evaluate SAE
         sae = SparseLinearAE(
-            input_dim=input_dim, num_features=args.num_features
+            input_dim=input_dim,
+            num_features=args.num_features,
+            **model_kwargs,
         )
-        sae_history = sae.train_model(
-            X_train=data["activations"], config=TRAINING_CONFIG
-        )
-        # Evaluate SAE
-        sae_eval = sae.evaluate_np(data["activations"])
-        # Train SCAE
+        sae_history = sae.train_model(X_train=X, config=config)
+        sae_eval = sae.evaluate_np(X, config=config)
+
+        # Train and evaluate SCAE
         scae = SparseCircularAE(
-            input_dim=input_dim, num_features=args.num_features
+            input_dim=input_dim,
+            num_features=args.num_features,
+            **model_kwargs,
         )
-        scae_history = scae.train_model(
-            X_train=data["activations"], config=TRAINING_CONFIG
-        )
-        # Evaluate SCAE
-        scae_eval = scae.evaluate_np(data["activations"])
-        # Save results
-        sae_params = sae.model_params()
-        scae_params = scae.model_params()
+        scae_history = scae.train_model(X_train=X, config=config)
+        scae_eval = scae.evaluate_np(X, config=config)
+
+        extra = {}
+        if args.cv_folds >= 2:
+            extra["sae_held_out"] = cross_validate(
+                lambda: (
+                    SparseLinearAE(
+                        input_dim=input_dim,
+                        num_features=args.num_features,
+                        **model_kwargs,
+                    ),
+                    config,
+                ),
+                X,
+                folds=args.cv_folds,
+                groups=groups,
+            )
+            extra["scae_held_out"] = cross_validate(
+                lambda: (
+                    SparseCircularAE(
+                        input_dim=input_dim,
+                        num_features=args.num_features,
+                        **model_kwargs,
+                    ),
+                    config,
+                ),
+                X,
+                folds=args.cv_folds,
+                groups=groups,
+            )
+
         np.savez(
             result_file,
-            sae_params=sae_params,
+            sae_params=sae.model_params(),
             sae_history=sae_history,
             sae_eval=sae_eval,
-            scae_params=scae_params,
+            scae_params=scae.model_params(),
             scae_history=scae_history,
             scae_eval=scae_eval,
+            **extra,
         )
 
 

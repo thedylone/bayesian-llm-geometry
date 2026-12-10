@@ -35,8 +35,10 @@ TRAINING_CONFIG = TrainingConfig(
     num_epochs=5000,
     batch_size=64,
     lr=3e-3,
-    l1_coeff=0.15,
+    l1_coeff=0.6,
     normalise_every=0,
+    resample_every=500,
+    seed=0,
 )
 DEFAULT_ALIVE_THRESHOLD = 0.1
 DEFAULT_MAX_CONCURRENT_MODELS = 8

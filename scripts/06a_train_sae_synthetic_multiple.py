@@ -1,5 +1,6 @@
 """Train SAE/SCAE on multiple synthetic datasets."""
 
+import dataclasses
 import os
 import argparse
 import glob
@@ -8,7 +9,7 @@ import queue
 import pandas as pd
 from tqdm import tqdm
 
-from src.sae.models import SparseLinearAE, SparseCircularAE
+from src.sae.models import ACTIVATIONS, SparseLinearAE, SparseCircularAE
 from src.data.load import load_activations
 
 from scripts.config import (
@@ -23,7 +24,7 @@ from scripts.config import (
 def parse_args():
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
-        description="Train Sparse Autoencoders on LLM activations."
+        description="Train Sparse Autoencoders on synthetic activations."
     )
     parser.add_argument(
         "--in",
@@ -43,95 +44,123 @@ def parse_args():
         help="Number of features for the Sparse Autoencoder.",
     )
     parser.add_argument(
+        "--l1-coeff",
+        type=float,
+        default=TRAINING_CONFIG.l1_coeff,
+        help="L1 sparsity weight (divided by ambient dimension m).",
+    )
+    parser.add_argument(
+        "--activation",
+        default="relu",
+        choices=ACTIVATIONS,
+        help="Sparsity mechanism: relu (with L1) or topk.",
+    )
+    parser.add_argument(
+        "--k-active",
+        type=int,
+        default=None,
+        help="Active features per input when --activation=topk.",
+    )
+    parser.add_argument(
         "--max_concurrent_models",
         type=int,
         default=DEFAULT_MAX_CONCURRENT_MODELS,
-        help="Maximum number of models to train on the GPU simultaneously.",
+        help="Maximum number of models to train simultaneously.",
     )
     return parser.parse_args()
 
 
-def process_single_file(activation_file, num_features, pbar_pos=1):
-    """Worker function to process a single activation file and compute MSE."""
+def process_single_file(
+    activation_file,
+    num_features,
+    out_dir,
+    config,
+    model_kwargs,
+    pbar_pos=1,
+):
+    """Worker function to process a single activation file and compute metrics."""
     data_filename = os.path.basename(activation_file).replace(".npz", "")
 
-    # Check if results already exist for this file
-    results_file = os.path.join(
-        DEFAULT_SAE_SYNTHETIC_RESULTS_DIR, f"{data_filename}_results.csv"
-    )
+    results_file = os.path.join(out_dir, f"{data_filename}_results.csv")
     if os.path.exists(results_file):
         return pd.read_csv(results_file).to_dict(orient="records")[0]
-    # Get ground truth and dimension from filename
+
     file_parts = data_filename.split("_")
-    # Load activations
     data = load_activations(activation_file)
+    X = data["activations"]
     training_dict = {
-        "X_train": data["activations"],
-        "config": TRAINING_CONFIG,
+        "X_train": X,
+        "config": config,
         "pbar_pos": pbar_pos,
         "pbar_leave": False,
     }
-    input_dim = data["activations"].shape[1]
-    # Train SAE
-    sae = SparseLinearAE(input_dim=input_dim, num_features=num_features)
+    input_dim = X.shape[1]
+
+    sae = SparseLinearAE(
+        input_dim=input_dim, num_features=num_features, **model_kwargs
+    )
     sae.train_model(**training_dict)
-    # Evaluate SAE
-    sae_eval = sae.evaluate_np(data["activations"])
-    # Train SCAE
-    scae = SparseCircularAE(input_dim=input_dim, num_features=num_features)
+    sae_eval = sae.evaluate_np(X, config=config)
+
+    scae = SparseCircularAE(
+        input_dim=input_dim, num_features=num_features, **model_kwargs
+    )
     scae.train_model(**training_dict)
-    # Evaluate SCAE
-    scae_eval = scae.evaluate_np(data["activations"])
-    # Save results to CSV
-    pd.DataFrame(
-        [
-            {
-                "ground_truth": file_parts[0],
-                "n_samples": data["activations"].shape[0],
-                "dim": int(file_parts[2].replace("d", "")),
-                "sigma2": data["sigma2"].item(),
-                "sae_loss": sae_eval["loss"],
-                "sae_mse": sae_eval["mse"],
-                "sae_l1": sae_eval["l1"],
-                "scae_loss": scae_eval["loss"],
-                "scae_mse": scae_eval["mse"],
-                "scae_l1": scae_eval["l1"],
-            }
-        ]
-    ).to_csv(results_file, index=False)
-    # Return a dictionary of the results
-    return {
+    scae_eval = scae.evaluate_np(X, config=config)
+
+    row = {
         "ground_truth": file_parts[0],
-        "n_samples": data["activations"].shape[0],
+        "n_samples": X.shape[0],
         "dim": int(file_parts[2].replace("d", "")),
         "sigma2": data["sigma2"].item(),
         "sae_loss": sae_eval["loss"],
         "sae_mse": sae_eval["mse"],
+        "sae_nmse": sae_eval["nmse"],
         "sae_l1": sae_eval["l1"],
+        "sae_L0": sae_eval["info"]["L0"],
         "scae_loss": scae_eval["loss"],
         "scae_mse": scae_eval["mse"],
+        "scae_nmse": scae_eval["nmse"],
         "scae_l1": scae_eval["l1"],
+        "scae_L0": scae_eval["info"]["L0"],
     }
+    pd.DataFrame([row]).to_csv(results_file, index=False)
+    return row
 
 
-def process_single_file_with_queue(activation_file, num_features, pos_queue):
-    """Worker function to process a single activation file and compute MSE."""
+def process_single_file_with_queue(
+    activation_file,
+    num_features,
+    out_dir,
+    config,
+    model_kwargs,
+    pos_queue,
+):
+    """Worker wrapper using a progress-bar position queue."""
     worker_pos = pos_queue.get()
     try:
         return process_single_file(
-            activation_file, num_features, pbar_pos=worker_pos
+            activation_file,
+            num_features,
+            out_dir,
+            config,
+            model_kwargs,
+            pbar_pos=worker_pos,
         )
     finally:
-        pos_queue.put(worker_pos)  # Release the position back to the queue
+        pos_queue.put(worker_pos)
 
 
 def process_activations_to_dataframe(
     activation_files,
     num_features,
+    out_dir,
+    config,
+    model_kwargs,
     *,
     max_concurrent_models=DEFAULT_MAX_CONCURRENT_MODELS,
 ):
-    """Process activation files in parallel, compute log BF"""
+    """Process activation files in parallel and collect evaluation metrics."""
     if not activation_files:
         print("No activation files found. Exiting.")
         return None
@@ -145,9 +174,14 @@ def process_activations_to_dataframe(
         max_workers=max_concurrent_models
     ) as executor:
         futures = [
-            # executor.submit(process_single_file, f, num_features)
             executor.submit(
-                process_single_file_with_queue, f, num_features, pos_queue
+                process_single_file_with_queue,
+                f,
+                num_features,
+                out_dir,
+                config,
+                model_kwargs,
+                pos_queue,
             )
             for f in activation_files
         ]
@@ -166,55 +200,59 @@ def process_activations_to_dataframe(
                 finally:
                     pbar.update(1)
 
-    # Convert list to DataFrame and save to CSV
     return pd.DataFrame(eval_list)
 
 
 def main():
-    """Train SAE and SCAE on synthetic datasets.
-
-    Gets the loss, MSE, and L1 loss for each synthetic dataset
-    and outputs statistics on each metric across datasets.
-    """
+    """Train SAE and SCAE on synthetic datasets and output summary metrics."""
     args = parse_args()
     print(f"Input directory: {args.input_dir}")
     print(f"Output directory: {args.out}")
-    # Create output directory if it doesn't exist
     os.makedirs(args.out, exist_ok=True)
-    # Check if results CSV already exists
+    config = dataclasses.replace(TRAINING_CONFIG, l1_coeff=args.l1_coeff)
+    model_kwargs = {
+        "activation": args.activation,
+        "k_active": args.k_active,
+    }
+
     results_file = os.path.join(args.out, "sae_results.csv")
     if os.path.exists(results_file):
         print(f"Results file found at {results_file}. Loading directly...")
         eval_df = pd.read_csv(results_file)
     else:
-        # Find all processed activation files in the input directory
         activation_files = glob.glob(os.path.join(args.input_dir, "*.npz"))
         eval_df = process_activations_to_dataframe(
             activation_files,
             args.num_features,
+            args.out,
+            config,
+            model_kwargs,
             max_concurrent_models=args.max_concurrent_models,
         )
-        # If no files were found, exit
         if eval_df is None:
             return
         eval_df.to_csv(results_file, index=False)
 
-    # Output summary statistics (for same ground truth, n_samples, dim, sigma2)
     print("\nSummary Statistics:")
     dataset_columns = ["ground_truth", "n_samples", "dim", "sigma2"]
-    # Group by the dataset columns and calculate the mean of loss, mse, and l1
-    # for both SAE and SCAE
+    metric_cols = [
+        c
+        for c in (
+            "sae_loss",
+            "sae_mse",
+            "sae_nmse",
+            "sae_l1",
+            "sae_L0",
+            "scae_loss",
+            "scae_mse",
+            "scae_nmse",
+            "scae_l1",
+            "scae_L0",
+        )
+        if c in eval_df.columns
+    ]
     summary_df = (
-        eval_df.groupby(dataset_columns)[
-            [
-                "sae_loss",
-                "sae_mse",
-                "sae_l1",
-                "scae_loss",
-                "scae_mse",
-                "scae_l1",
-            ]
-        ]
+        eval_df.groupby(dataset_columns)[metric_cols]
         .agg(["mean", "sem", "count"])
         .reset_index()
     )

@@ -45,7 +45,7 @@ def plot_atom_vectors(
         ax = fig.add_subplot(111, projection="3d")
 
     ndim = 3 if ax.name == "3d" else 2
-    mu, delta = sae.get_manifold(z=z)
+    mu, delta = sae.atom_vectors(z=z)
 
     # Set the formatting arguments specific to the axis dimension
     if ndim == 3:
@@ -246,7 +246,7 @@ def plot_recovered_angles_strip(
         labels = np.array([""] * len(angles))
     if ax is None:
         fig = plt.figure()
-        ax = fig.add_subplot(111, polar=True)
+        ax = fig.add_subplot(111)
 
     angles = np.asarray(angles)[:, feat_idx] % (2 * np.pi)
     rng = np.random.default_rng(0)
