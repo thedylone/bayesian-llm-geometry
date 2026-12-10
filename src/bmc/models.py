@@ -5,155 +5,185 @@ EM inference for both generative models, plus Laplace-approximated
 marginal likelihood for Bayes factor computation.
 
 Models:
-  ML (Linear):   z ~ N(0,1),  x|z ~ N(mu + w*z, sigma^2 I)
+  ML (Linear):   z ~ N(0,1),  x|z ~ N(mu + w*z, Psi)
   MC (Circular): z ~ Uniform(0,2pi),
-                 x|z ~ N(mu + W @ [cos(z), sin(z)], sigma^2 I)
+                 x|z ~ N(mu + W @ [cos(z), sin(z)], Psi)
+
+The noise covariance Psi is sigma^2 I (isotropic, the default) or
+diag(sigma_1^2, ..., sigma_m^2) (diagonal), in both models alike.
+
+EM finds the posterior mode under the priors of src.bmc.base.Model,
+at which the Laplace approximation to the log-evidence is taken.
 """
 
 # pylint: disable=invalid-name
 # Mathematical convention: uppercase for matrices (X, W, N), lowercase for
 # vectors (w, z, mu). Disabling invalid-name globally for readability.
 
+import math
+
 import numpy as np
-from src.bmc.base import Model
+import torch
+
+from src.bmc.base import DEFAULT_S_ELL, Model
+
+ROTATION = np.array([[0.0, -1.0], [1.0, 0.0]])
+"""Generator J of rotations in the plane: d/dφ R(φ) at φ = 0."""
+
+MIN_ORBIT_RADIUS = 1e-12
+"""||W||_F below which the circular model has no rotation orbit: at W = 0
+every rotation leaves θ unchanged, so there is no flat direction to
+project out and no orbit volume to count."""
+
+REFLECTION_RANK_TOL = 1e-6
+"""Ratio of W's singular values sigma_2 / sigma_1 below which the circular
+model counts one rotation orbit, not two: a rank-1 W = w v^T has
+W F = w (F v)^T = W R for some rotation R, so its reflections lie on its
+own rotation orbit (as for linear data, where sigma_2 -> 0)."""
 
 
 class LinearModel(Model):
     """Linear generative model:
     - z ~ N(0,1)
-    - x|z ~ N(mu + w*z, sigma^2 I)
+    - x|z ~ N(mu + w*z, Psi), Psi = sigma^2 I or diag(sigma_i^2)
 
-    Parameters:
-        X (np.ndarray): Activations, shape (N, m)
+    With diagonal noise this is factor analysis with one factor.
+
+    θ = (mu, w, log sigma), or (mu, w, log sigma_1, ..., log sigma_m)
+    for diagonal noise. The sign flip w -> -w gives two equivalent
+    posterior modes.
     """
 
     def n_params(self, m=None):
-        """2m + 1: mu (m) + w (m) + sigma2 (1)."""
+        """2m + 1 (+ m - 1): mu (m) + w (m) + sigma2 (1, or m for
+        diagonal noise)."""
         if m is None:
             raise ValueError("m must be specified")
-        return 2 * m + 1
+        return 2 * m + self.n_log_params(m)
 
-    def log_likelihood(self, X, params):
+    def _pack(self, params):
+        return np.concatenate(
+            [params["mu"], params["w"], self._pack_noise(params["sigma2"])]
+        )
+
+    def _unpack(self, theta):
+        m = self._theta_dim(len(theta), 2)
+        return {
+            "mu": theta[:m],
+            "w": theta[m : 2 * m],
+            "sigma2": self._unpack_noise(theta[2 * m :]),
+        }
+
+    def _prior_mean(self, m):
+        return np.concatenate([self.prior_center, np.zeros(m)])
+
+    def _log_mode_volume(self, params):
+        return math.log(2)
+
+    def _log_likelihood_t(self, X, params):
         """Log-likelihood of the linear model.
 
-        log p(X|θ,M) = sum_n log N(x_n | mu, sigma^2 I + w w^T)
+        log p(X|θ,M) = sum_n log N(x_n | mu, Psi + w w^T)
 
         Uses the matrix determinant lemma and Woodbury identity to avoid
         forming the full m x m covariance, reducing cost from O(Nm² + m³)
-        to O(Nm).
+        to O(Nm). In the whitened coordinates x~ = Psi^{-1/2} x and
+        w~ = Psi^{-1/2} w:
 
-        Determinant:  |σ²I + ww^T| = σ^{2m} (1 + w^Tw / σ²)
-        Inverse:      (σ²I + ww^T)^{-1} = (1/σ²)(I - ww^T / (σ² + w^Tw))
+        Determinant:  |Psi + ww^T| = |Psi| (1 + w~^T w~)
+        Inverse:      x^T (Psi + ww^T)^{-1} x
+                          = ||x~||² - (w~^T x~)² / (1 + w~^T w~)
         """
-        mu, w, sigma2 = params["mu"], params["w"], params["sigma2"]
+        mu, w = params["mu"], params["w"]
         N, m = X.shape
-        X_centered = X - mu
+        sigma2 = params["sigma2"].expand(m)  # (m,), also when isotropic
+        scale = torch.rsqrt(sigma2)
+        X_white = (X - mu) * scale  # (N, m)
+        w_white = w * scale  # (m,)
 
-        wtw = np.dot(w, w)  # scalar
-        log_det = m * np.log(sigma2) + np.log1p(wtw / sigma2)
+        wtw = torch.dot(w_white, w_white)  # scalar
+        log_det = torch.sum(torch.log(sigma2)) + torch.log1p(wtw)
 
-        # Quadratic forms via Woodbury:
-        # x^T Σ^{-1} x = (1/σ²)(||x||² - (w^T x)² / (σ² + w^T w))
-        proj = X_centered @ w  # (N,)
-        quad = (
-            np.sum(X_centered**2) - np.sum(proj**2) / (sigma2 + wtw)
-        ) / sigma2
+        proj = X_white @ w_white  # (N,)
+        quad = torch.sum(X_white**2) - torch.sum(proj**2) / (1 + wtw)
 
-        ll = -0.5 * (N * (log_det + m * np.log(2 * np.pi)) + quad)
-        return ll
+        return -0.5 * (N * (log_det + m * math.log(2 * math.pi)) + quad)
 
-    def closed_form_mle(self, X):
-        """Closed-form MLE parameters for linear model."""
-        N, _ = X.shape
+    def _initial_params(self, X):
+        """One start: mu the data mean, w along the first PC with its
+        standard deviation, sigma2 the mean variance (the variance of
+        each dimension for diagonal noise)."""
         mu = np.mean(X, axis=0)
         X_centered = X - mu
-        cov = X_centered.T @ X_centered / N
-        eigvals, eigvecs = np.linalg.eigh(cov)
-        idx = np.argsort(eigvals)[::-1]
-        w = eigvecs[:, idx[0]] * np.sqrt(
-            np.max(eigvals[idx[0]] - np.mean(eigvals[idx[1:]]), 0)
-        )
-        sigma2 = np.mean(eigvals[idx[1:]])
-        return {"mu": mu, "w": w, "sigma2": sigma2}
+        _, _, Vt = np.linalg.svd(X_centered, full_matrices=False)
+        w = Vt[0] * np.std(X_centered @ Vt[0])
+        return [{"mu": mu, "w": w, "sigma2": self._initial_noise(X)}]
 
-    def log_evidence_laplace(self, X, params):
-        """Compute Laplace approximation to log-evidence.
-
-        log p(X|M) ≈ log p(X|θ̂,M) + (k/2) log(2π) - 0.5 log det(H)
-        where H is the Hessian of the negative log-likelihood at θ̂.
-        """
-        mu, w, sigma2 = params["mu"], params["w"], params["sigma2"]
-        log_sigma2 = np.log(sigma2)
-        ll = self.log_likelihood(X, params)
-        lp = self.log_prior(mu, w, log_sigma2)
-
-        theta = np.concatenate([mu, w, [0.5 * log_sigma2]])
-
-        def neg_log_post(theta):
-            mu_ = theta[: len(mu)]
-            w_ = theta[len(mu) : len(mu) + len(w)]  # noqa: E203
-            log_sigma_ = theta[-1]
-            sigma2_ = np.exp(2 * log_sigma_)
-            ll_ = self.log_likelihood(
-                X, {"mu": mu_, "w": w_, "sigma2": sigma2_}
-            )
-            lp_ = self.log_prior(mu_, w_, 2 * log_sigma_)
-            return -ll_ - lp_
-
-        H = self._diag_hessian(neg_log_post, theta)
-        k = len(theta)
-        log_det_H = np.sum(np.log(H))
-
-        return ll + lp + 0.5 * k * np.log(2 * np.pi) - 0.5 * log_det_H
-
-    def _em(self, X, max_iter=1000, tol=1e-8, verbose=False):
+    def _em(self, X, start, max_iter=1000, tol=1e-8, verbose=False):
         """Fit the linear model via EM.
 
-        Returns:
-            dict: MLE parameters and log-likelihood history.
-        """
-        # Initialise parameters
-        mu: np.ndarray = np.mean(X, axis=0)
-        X_centered = X - mu
-        _, _, Vt = np.linalg.svd(X_centered, full_matrices=False)
-        w: np.ndarray = Vt[0] * np.std(X_centered @ Vt[0])
-        sigma2: float = np.mean(np.var(X_centered, axis=0))
+        The M-step maximises the expected complete-data log-likelihood
+        plus the log-prior, one parameter at a time (ECM). With diagonal
+        noise this is EM for factor analysis with one factor: z is
+        scalar and the noise diagonal, so the M-step for (mu_i, w_i,
+        sigma_i^2) is separate for each dimension i.
 
-        log_mls = []
+        Returns:
+            dict: Posterior-mode parameters and log-posterior history.
+        """
+        N, m = X.shape
+        c = self.prior_center
+        mu, w, sigma2 = start["mu"], start["w"], start["sigma2"]
+        X_centered = X - mu
+
+        log_posteriors = []
         for it in range(max_iter):
             # E-step: compute posterior over z
-            denom = np.dot(w, w) + sigma2
-            sigma_z2 = sigma2 / denom  # Var[z|x]
-            z_hat = X_centered @ w / denom  # E[z|x]
+            w_prec = w / sigma2  # Psi^{-1} w
+            sigma_z2 = 1 / (1 + np.dot(w, w_prec))  # Var[z|x]
+            z_hat = sigma_z2 * (X_centered @ w_prec)  # E[z|x]
 
-            # M-step: update parameters sequentially
-            mu = np.mean(X - z_hat[:, None] * w[None, :], axis=0)
+            # M-step: update parameters sequentially, with the prior
+            # N(c, s0²) on mu and N(0, s0²) on w as ridges, one per row
+            ridge = self._ridge(sigma2, m)  # (m,)
+            mu = (
+                np.sum(X - z_hat[:, None] * w[None, :], axis=0) + ridge * c
+            ) / (N + ridge)
             X_centered = X - mu
             sum_expected_z2 = np.sum(z_hat**2 + sigma_z2)
-            w = (X_centered.T @ z_hat) / sum_expected_z2
-            sigma2 = (
-                np.sum(X_centered**2)
-                - 2 * np.dot(z_hat, X_centered @ w)
-                + sum_expected_z2 * np.dot(w, w)
-            ) / (X.size)
-            sigma2 = max(sigma2, 1e-10)
+            w = (X_centered.T @ z_hat) / (sum_expected_z2 + ridge)
+            # Σ_n E[(x_ni - mu_i - w_i z_n)²], per dimension i
+            expected_quad = (
+                np.sum(X_centered**2, axis=0)
+                - 2 * w * (X_centered.T @ z_hat)
+                + sum_expected_z2 * w**2
+            )
+            sigma2 = self._m_step_noise(expected_quad, N)
 
-            ll = self.log_likelihood(X, {"mu": mu, "w": w, "sigma2": sigma2})
-            log_mls.append(ll)
+            params = {"mu": mu, "w": w, "sigma2": sigma2}
+            log_posteriors.append(self.log_posterior(X, params))
 
             if verbose and (it + 1) % 10 == 0:
                 print(
                     f"  EM iter {it + 1:4d}: "
                     f"||μ||={np.linalg.norm(mu):.4f}, "
                     f"||w||={np.linalg.norm(w):.4f}, "
-                    f"σ^2={sigma2:.4f}, "
-                    f"log p(X|θ)={ll:.2f}"
+                    f"mean σ^2={np.mean(sigma2):.4f}, "
+                    f"log p(X,θ)={log_posteriors[-1]:.2f}"
                 )
-            if it > 0 and abs(log_mls[-1] - log_mls[-2]) < tol:
+            if it > 0 and abs(log_posteriors[-1] - log_posteriors[-2]) < tol:
                 if verbose:
-                    print(f" Converged: iter {it + 1}, log p(X|θ)={ll:.2f}")
+                    print(
+                        f" Converged: iter {it + 1}, "
+                        f"log p(X,θ)={log_posteriors[-1]:.2f}"
+                    )
                 break
-        return {"mu": mu, "w": w, "sigma2": sigma2, "log_mls": log_mls}
+        return {
+            "mu": mu,
+            "w": w,
+            "sigma2": sigma2,
+            "log_posteriors": log_posteriors,
+        }
 
     def manifold_samples(self, params, n_pts=100):
         """Generate samples from the linear manifold given parameters."""
@@ -164,21 +194,29 @@ class LinearModel(Model):
 class CircularModel(Model):
     """Circular generative model:
     - z ~ Uniform(0,2pi)
-    - x|z ~ N(mu + W @ [cos(z), sin(z)], sigma^2 I)
+    - x|z ~ N(mu + W @ [cos(z), sin(z)], Psi),
+      Psi = sigma^2 I or diag(sigma_i^2)
+
+    θ = (mu, vec W, log sigma), or (mu, vec W, log sigma_1, ...,
+    log sigma_m) for diagonal noise. The likelihood and prior are
+    invariant under W -> W R for R in O(2), so the posterior is flat
+    along the rotation orbit and has two orbits related by a reflection.
 
     Parameters:
-        X (np.ndarray): Activations, shape (N, m)
         K (int): Number of grid points for numerical integration over z
+        s0, s_ell: Prior scales (see src.bmc.base.Model).
+        noise (str): Noise covariance, "isotropic" or "diagonal".
     """
 
     def n_params(self, m=None):
-        """3m + 1: mu (m) + W (2m) + sigma2 (1)."""
+        """3m + 1 (+ m - 1): mu (m) + W (2m) + sigma2 (1, or m for
+        diagonal noise)."""
         if m is None:
             raise ValueError("m must be specified")
-        return 3 * m + 1
+        return 3 * m + self.n_log_params(m)
 
-    def __init__(self, K=200):
-        super().__init__()
+    def __init__(self, K=200, s0=None, s_ell=DEFAULT_S_ELL, noise="isotropic"):
+        super().__init__(s0=s0, s_ell=s_ell, noise=noise)
         self.K = K
         """number of grid points for numerical integration over z"""
         # Precompute grid
@@ -188,66 +226,83 @@ class CircularModel(Model):
             [np.cos(self.grid), np.sin(self.grid)], axis=1
         )  # (K, 2)
 
-    def log_likelihood(self, X, params):
+    def _pack(self, params):
+        return np.concatenate(
+            [
+                params["mu"],
+                np.asarray(params["W"]).flatten(),
+                self._pack_noise(params["sigma2"]),
+            ]
+        )
+
+    def _unpack(self, theta):
+        m = self._theta_dim(len(theta), 3)
+        return {
+            "mu": theta[:m],
+            "W": theta[m : 3 * m].reshape(m, 2),
+            "sigma2": self._unpack_noise(theta[3 * m :]),
+        }
+
+    def _prior_mean(self, m):
+        return np.concatenate([self.prior_center, np.zeros(2 * m)])
+
+    def _flat_directions(self, params):
+        """The rotation direction vec(W J) of θ, or None at W = 0, where
+        it vanishes (and a QR of it would drop a regular direction)."""
+        W = np.asarray(params["W"])
+        if np.linalg.norm(W) < MIN_ORBIT_RADIUS:
+            return None
+        m = W.shape[0]
+        u = np.concatenate(
+            [
+                np.zeros(m),
+                (W @ ROTATION).flatten(),
+                np.zeros(self.n_log_params(m)),
+            ]
+        )
+        return u[:, None]
+
+    def _log_mode_volume(self, params):
+        """log(2 · 2π ||W||_F): two reflections of a rotation orbit of
+        radius ||W||_F; log(2π ||W||_F) for a rank-1 W, whose
+        reflections lie on the orbit itself (see REFLECTION_RANK_TOL);
+        0 at W = 0, a single mode."""
+        W = np.asarray(params["W"])
+        norm = np.linalg.norm(W)
+        if norm < MIN_ORBIT_RADIUS:
+            return 0.0
+        singular = np.linalg.svd(W, compute_uv=False)
+        reflections = (
+            1 if singular[1] < REFLECTION_RANK_TOL * singular[0] else 2
+        )
+        return math.log(reflections * 2 * math.pi * norm)
+
+    def _log_likelihood_t(self, X, params):
         """Log-likelihood of the circular model.
 
-        log p(X|θ,M) = sum_n log[1/K*sum_k N(x_n; mu + W*phi(z^k), sigma^2 I)]
+        log p(X|θ,M) = sum_n log[1/K*sum_k N(x_n; mu + W*phi(z^k), Psi)]
         where K uniform grid points numerically integrate over z ~ U(0,2pi).
         """
-        mu, W, sigma2 = params["mu"], params["W"], params["sigma2"]
+        mu, W = params["mu"], params["W"]
         _, m = X.shape
-        X_centered = X - mu
-        # residuals[n, k] = x_n - mu - W @ phi(z^k), shape (N, K, m)
-        residuals = X_centered[:, None, :] - (self.phi_grid @ W.T)[None, :, :]
-        log_N_nk = -0.5 * (
-            m * np.log(2 * np.pi * sigma2)
-            + np.sum(residuals**2, axis=2) / sigma2
+        sigma2 = params["sigma2"].expand(m)  # (m,), also when isotropic
+        scale = torch.rsqrt(sigma2)
+        phi = torch.as_tensor(self.phi_grid, dtype=X.dtype)  # (K, 2)
+        # Whitened by Psi^{-1/2}, so that squared distances are
+        # Mahalanobis distances
+        X_white = (X - mu) * scale  # (N, m)
+        W_white = W * scale[:, None]  # (m, 2)
+        # ||x_n - mu - W phi_k||², expanded to avoid an (N, K, m) tensor
+        curve_sq = torch.sum((phi @ (W_white.T @ W_white)) * phi, dim=1)
+        sq_dist = (
+            torch.sum(X_white**2, dim=1, keepdim=True)
+            - 2 * (X_white @ W_white) @ phi.T
+            + curve_sq
         )  # (N, K)
-        # log [1/K * sum_k exp(log_N_nk)] = logsumexp - log(K)
-        log_p_n = (
-            np.log(
-                np.sum(
-                    np.exp(log_N_nk - log_N_nk.max(axis=1, keepdims=True)),
-                    axis=1,
-                )
-            )
-            + log_N_nk.max(axis=1)
-            - np.log(self.K)
+        log_N_nk = -0.5 * (
+            torch.sum(torch.log(2 * math.pi * sigma2)) + sq_dist
         )
-        return np.sum(log_p_n)
-
-    def log_evidence_laplace(self, X, params):
-        """Compute Laplace approximation to log-evidence.
-
-        log p(X|M) ≈ log p(X|θ̂,M) + log p(θ̂|M)\
-                    + (k/2) log(2π) - (1/2) log det(H)
-        where H is the Hessian of the negative log-posterior at θ̂.
-        θ = (mu, W.flatten(), log_sigma), k = m + 2m + 1 = 3m + 1
-        """
-        mu, W, sigma2 = params["mu"], params["W"], params["sigma2"]
-        log_sigma2 = np.log(sigma2)
-        ll = self.log_likelihood(X, params)
-        lp = self.log_prior(mu, W, log_sigma2)
-
-        theta = np.concatenate([mu, W.flatten(), [0.5 * log_sigma2]])
-
-        def neg_log_post(theta):
-            m = len(mu)
-            mu_ = theta[:m]
-            W_ = theta[m : m + 2 * m].reshape(m, 2)  # noqa: E203
-            log_sigma_ = theta[-1]
-            sigma2_ = np.exp(2 * log_sigma_)
-            ll_ = self.log_likelihood(
-                X, {"mu": mu_, "W": W_, "sigma2": sigma2_}
-            )
-            lp_ = self.log_prior(mu_, W_, 2 * log_sigma_)
-            return -ll_ - lp_
-
-        H = self._diag_hessian(neg_log_post, theta)
-        k = len(theta)
-        log_det_H = np.sum(np.log(H))
-
-        return ll + lp + 0.5 * k * np.log(2 * np.pi) - 0.5 * log_det_H
+        return torch.sum(torch.logsumexp(log_N_nk, dim=1) - math.log(self.K))
 
     def _e_step(self, X_centered, W, sigma2):
         """E-step: compute grid posteriors and sufficient statistics.
@@ -256,11 +311,11 @@ class CircularModel(Model):
             E_phi:     E[phi(z_n)],          shape (N, 2)
             E_phiphi:  E[phi(z_n)phi(z_n)^T], shape (N, 2, 2)
         """
-        # log p(z^k | x_n) ∝ -1/(2σ²) ||x_n - μ - W φ(z^k)||²
+        # log p(z^k | x_n) ∝ -1/2 Σ_i (x_ni - μ_i - (W φ(z^k))_i)² / σ_i²
         residuals = (
             X_centered[:, None, :] - (self.phi_grid @ W.T)[None, :, :]
         )  # (N, K, m)
-        log_p_nk = -0.5 / sigma2 * np.sum(residuals**2, axis=2)  # (N, K)
+        log_p_nk = -0.5 * np.sum(residuals**2 / sigma2, axis=2)  # (N, K)
         # Normalise with log-sum-exp for numerical stability
         log_p_nk -= np.log(
             np.sum(
@@ -277,62 +332,85 @@ class CircularModel(Model):
         )  # (N, 2, 2)
         return E_phi, E_phiphi
 
-    def _em(self, X, max_iter=1000, tol=1e-8, verbose=False):
-        """Fit the circular model via EM.
-
-        Returns:
-            dict: MLE parameters and log-likelihood history.
-        """
-        N, m = X.shape
-
-        # Initialise parameters
+    def _initial_params(self, X):
+        """One start: mu the data mean, W spanning the first two PCs with
+        their standard deviations, sigma2 the mean variance (the
+        variance of each dimension for diagonal noise)."""
         mu = np.mean(X, axis=0)
         X_centered = X - mu
         _, _, Vt = np.linalg.svd(X_centered, full_matrices=False)
         W = Vt[:2].T * np.std(
             X_centered @ Vt[:2].T, axis=0, keepdims=True
         )  # (m, 2)
-        sigma2 = np.mean(np.var(X_centered, axis=0))
+        return [{"mu": mu, "W": W, "sigma2": self._initial_noise(X)}]
 
-        log_mls = []
+    def _em(self, X, start, max_iter=1000, tol=1e-8, verbose=False):
+        """Fit the circular model via EM.
+
+        The M-step maximises the expected complete-data log-likelihood
+        plus the log-prior, one parameter at a time (ECM).
+
+        Returns:
+            dict: Posterior-mode parameters and log-posterior history.
+        """
+        N, m = X.shape
+        c = self.prior_center
+        mu, W, sigma2 = start["mu"], start["W"], start["sigma2"]
+        X_centered = X - mu
+
+        log_posteriors = []
         for it in range(max_iter):
             # E-step: compute sufficient statistics
             E_phi, E_phiphi = self._e_step(X_centered, W, sigma2)
             # (N,2), (N,2,2)
 
-            # M-step: sequential updates
-            mu = np.mean(X - E_phi @ W.T, axis=0)
+            # M-step: sequential updates, with the prior N(c, s0²) on mu
+            # and N(0, s0²) on W as ridges, one per row
+            ridge = self._ridge(sigma2, m)  # (m,)
+            mu = (np.sum(X - E_phi @ W.T, axis=0) + ridge * c) / (N + ridge)
             X_centered = X - mu
             sum_E_phiphi = np.sum(E_phiphi, axis=0)  # (2, 2)
-            W = (X_centered.T @ E_phi) @ np.linalg.inv(sum_E_phiphi)  # (m, 2)
+            # Row i: W_i (Σ E[φφ^T] + ρ_i I) = (X_centered^T E[φ])_i
+            W = np.linalg.solve(
+                sum_E_phiphi + ridge[:, None, None] * np.eye(2),
+                (X_centered.T @ E_phi)[:, :, None],
+            )[:, :, 0]  # (m, 2)
 
-            # σ² = (1/Nm) Σ_n E[||x_n - μ - Wφ(z_n)||²]
-            # expanded: ||x_n-μ||² - 2(x_n-μ)^T W E[φ] + tr(W^T W E[φφ^T])
-            WtW = W.T @ W  # (2, 2)
+            # Σ_n E[(x_ni - μ_i - (Wφ(z_n))_i)²], per dimension i
+            # expanded: (x_ni-μ_i)² - 2(x_ni-μ_i) (W E[φ])_i
+            #           + (W E[φφ^T] W^T)_ii
             expected_quad = (
-                np.sum(X_centered**2)
-                - 2 * np.sum(X_centered * (E_phi @ W.T))
-                + np.sum(WtW * sum_E_phiphi)
+                np.sum(X_centered**2, axis=0)
+                - 2 * np.sum(X_centered * (E_phi @ W.T), axis=0)
+                + np.sum((W @ sum_E_phiphi) * W, axis=1)
             )
-            sigma2 = max(expected_quad / (N * m), 1e-10)
+            sigma2 = self._m_step_noise(expected_quad, N)
 
-            ll = self.log_likelihood(X, {"mu": mu, "W": W, "sigma2": sigma2})
-            log_mls.append(ll)
+            params = {"mu": mu, "W": W, "sigma2": sigma2}
+            log_posteriors.append(self.log_posterior(X, params))
 
             if verbose and (it + 1) % 10 == 0:
                 print(
                     f"  EM iter {it + 1:4d}: "
                     f"||μ||={np.linalg.norm(mu):.4f}, "
                     f"||W||={np.linalg.norm(W):.4f}, "
-                    f"σ^2={sigma2:.4f}, "
-                    f"log p(X|θ)={ll:.2f}"
+                    f"mean σ^2={np.mean(sigma2):.4f}, "
+                    f"log p(X,θ)={log_posteriors[-1]:.2f}"
                 )
-            if it > 0 and abs(log_mls[-1] - log_mls[-2]) < tol:
+            if it > 0 and abs(log_posteriors[-1] - log_posteriors[-2]) < tol:
                 if verbose:
-                    print(f"  Converged: iter {it + 1}, log p(X|θ)={ll:.2f}")
+                    print(
+                        f"  Converged: iter {it + 1}, "
+                        f"log p(X,θ)={log_posteriors[-1]:.2f}"
+                    )
                 break
 
-        return {"mu": mu, "W": W, "sigma2": sigma2, "log_mls": log_mls}
+        return {
+            "mu": mu,
+            "W": W,
+            "sigma2": sigma2,
+            "log_posteriors": log_posteriors,
+        }
 
     def manifold_samples(self, params, n_pts=100):
         theta = np.linspace(0, 2 * np.pi, n_pts)
