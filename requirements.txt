@@ -2,6 +2,7 @@
 
 numpy
 matplotlib
+pandas
 tqdm
 
 torch==2.6.0+cu126
