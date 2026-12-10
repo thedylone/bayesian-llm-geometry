@@ -10,7 +10,7 @@ from tqdm import tqdm
 
 from src.bmc.base import BMC_RESULTS_VERSION, NOISE_MODELS
 from src.bmc.models import LinearModel, CircularModel
-from src.data.load import load_activations
+from src.data.load import load_activations, synthetic_metadata
 
 from scripts.config import (
     DEFAULT_PROCESSED_SYNTHETIC_DIR,
@@ -88,10 +88,8 @@ def parse_args():
 
 def process_single_file(activation_file, noise="isotropic", s0=None):
     """Worker function to process a single activation file and compute BF."""
-    data_filename = os.path.basename(activation_file).replace(".npz", "")
-
-    file_parts = data_filename.split("_")
     data = load_activations(activation_file)
+    meta = synthetic_metadata(data, activation_file)
     activations = data["activations"]
     # Fit linear model
     linear_model = LinearModel(s0=s0, noise=noise)
@@ -108,10 +106,10 @@ def process_single_file(activation_file, noise="isotropic", s0=None):
         "results_version": BMC_RESULTS_VERSION,
         "noise": noise,
         "s0": np.nan if s0 is None else s0,
-        "ground_truth": file_parts[0],
-        "n_samples": activations.shape[0],
-        "dim": int(file_parts[2].replace("d", "")),
-        "sigma2": data["sigma2"].item(),
+        "ground_truth": meta["ground_truth"],
+        "n_samples": meta["n_samples"],
+        "dim": meta["dim"],
+        "sigma2": meta["sigma2"],
         "log_bf": log_bf,
         "log_bf_bic": log_bf_bic,
     }

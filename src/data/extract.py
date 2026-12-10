@@ -114,38 +114,52 @@ def extract_residual_stream(
     """
     activations, kept_words, kept_indices = [], [], []
     kept_template_ids = []
+    pad_id = tokenizer.pad_token_id
+    if pad_id is None:
+        pad_id = tokenizer.eos_token_id or 0
 
     for start in range(0, len(prompts), batch_size):
         batch_prompts = prompts[start : start + batch_size]
         batch_words = target_words[start : start + batch_size]
 
-        # Tokenise individually (prompts may have very different lengths).
+        # Tokenise individually, locate each target, then run one right-padded
+        # forward pass per batch with an attention mask.
+        rows = []  # (index in the batch, input_ids, target position)
         for idx_in_batch, (prompt, word) in enumerate(
             zip(batch_prompts, batch_words)
         ):
-            enc = tokenizer(
+            input_ids = tokenizer(
                 prompt,
                 return_tensors="pt",
                 add_special_tokens=True,
-            ).to(device)
-            input_ids = enc["input_ids"][0]  # (seq_len,)
+            )["input_ids"][0]  # (seq_len,)
 
             positions = get_token_positions(tokenizer, input_ids, word)
             if not positions:
                 print(f"  [WARN] '{word}' not found in: {prompt!r}")
                 continue
+            rows.append((idx_in_batch, input_ids, positions[-1]))
 
-            target_pos = positions[-1]  # last sub-token of the word
+        if not rows:
+            continue
 
-            outputs = model(
-                **enc,
-                output_hidden_states=True,
-                use_cache=False,
-            )
-            hidden = outputs.hidden_states[layer]  # (1, seq_len, d_model)
-            vec = hidden[0, target_pos, :].cpu().float().numpy()
-            activations.append(vec)
-            kept_words.append(word)
+        length = max(len(ids) for _, ids, _ in rows)
+        input_ids = torch.full((len(rows), length), pad_id, dtype=torch.long)
+        attention_mask = torch.zeros((len(rows), length), dtype=torch.long)
+        for row, (_, ids, _) in enumerate(rows):
+            input_ids[row, : len(ids)] = ids
+            attention_mask[row, : len(ids)] = 1
+
+        outputs = model(
+            input_ids=input_ids.to(device),
+            attention_mask=attention_mask.to(device),
+            output_hidden_states=True,
+            use_cache=False,
+        )
+        hidden = outputs.hidden_states[layer]  # (rows, length, d_model)
+        for row, (idx_in_batch, _, target_pos) in enumerate(rows):
+            activations.append(hidden[row, target_pos].cpu().float().numpy())
+            kept_words.append(batch_words[idx_in_batch])
             kept_indices.append(start + idx_in_batch)
             if template_ids is not None:
                 kept_template_ids.append(template_ids[start + idx_in_batch])

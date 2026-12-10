@@ -7,42 +7,45 @@ import os
 import numpy as np
 
 
+def synthetic_filename(name, n_samples, dim, sigma2, seed):
+    """Filename of a synthetic dataset, unique per generator and settings."""
+    return f"{name}_n{n_samples}_d{dim}_v{sigma2:g}_s{seed}.npz"
+
+
 def generate_for_seed(seed, n_samples, dim, sigma2, out_dir):
-    """Generate synthetic data for a specific seed."""
-    suffix = f"d{dim}_s{seed}.npz"
-    # Generate linear synthetic data and save
-    linear_file_path = f"{out_dir}/linear_data_{suffix}"
-    if not os.path.exists(linear_file_path):
-        linear_data, linear_truth = generate_linear(
+    """Generate synthetic data for a specific seed.
+
+    Filenames include n_samples, dim, sigma2, and seed so sweeps over any
+    parameter (such as sigma2 or n_samples) written into the same directory
+    do not collide or silently skip files. Generator metadata (generator,
+    n_samples, dim, seed) is also stored inside each .npz file.
+    """
+    for name, generator in (
+        ("linear", generate_linear),
+        ("circular", generate_circular),
+    ):
+        file_path = os.path.join(
+            out_dir, synthetic_filename(name, n_samples, dim, sigma2, seed)
+        )
+        if os.path.exists(file_path):
+            continue
+        data, truth = generator(
             n_samples=n_samples,
             dim=dim,
             seed=seed,
             sigma2=sigma2,
         )
         np.savez(
-            linear_file_path,
-            activations=linear_data,
-            mu=linear_truth["mu"],
-            w=linear_truth["w"],
-            sigma2=linear_truth["sigma2"],
-            z=linear_truth["z"],
-        )
-    # Generate circular synthetic data and save
-    circular_file_path = f"{out_dir}/circular_data_{suffix}"
-    if not os.path.exists(circular_file_path):
-        circular_data, circular_truth = generate_circular(
+            file_path,
+            activations=data,
+            generator=name,
             n_samples=n_samples,
             dim=dim,
             seed=seed,
-            sigma2=sigma2,
-        )
-        np.savez(
-            circular_file_path,
-            activations=circular_data,
-            mu=circular_truth["mu"],
-            w=circular_truth["w"],
-            sigma2=circular_truth["sigma2"],
-            z=circular_truth["z"],
+            mu=truth["mu"],
+            w=truth["w"],
+            sigma2=truth["sigma2"],
+            z=truth["z"],
         )
 
 
