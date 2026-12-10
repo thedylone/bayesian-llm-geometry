@@ -19,17 +19,24 @@ from scripts.config import (
 )
 
 
-def _is_current_result(result_file, l1_coeff, activation, k_active):
+def _is_current_result(
+    result_file, num_features, l1_coeff, activation, k_active, cv_folds
+):
     """Return True only if result_file exists and matches SAE_RESULTS_VERSION
-    and the requested training/model settings."""
+    and the requested training/model/CV settings."""
     if not os.path.exists(result_file):
         return False
+    expected_cv = cv_folds if cv_folds >= 2 else 0
     try:
         with np.load(result_file, allow_pickle=True) as cached:
             if (
                 "results_version" not in cached
                 or int(cached["results_version"]) != SAE_RESULTS_VERSION
             ):
+                return False
+            if int(cached["num_features"]) != num_features:
+                return False
+            if int(cached["cv_folds"]) != expected_cv:
                 return False
             if str(cached["activation"]) != activation:
                 return False
@@ -119,7 +126,12 @@ def main():
         data_filename = os.path.basename(activation_file).replace(".npz", "")
         result_file = os.path.join(args.out, f"{data_filename}_sae.npz")
         if not args.force and _is_current_result(
-            result_file, args.l1_coeff, args.activation, args.k_active
+            result_file,
+            args.num_features,
+            args.l1_coeff,
+            args.activation,
+            args.k_active,
+            args.cv_folds,
         ):
             print(f"Up-to-date results for {data_filename} exist. Skipping.")
             continue
@@ -179,6 +191,8 @@ def main():
         np.savez(
             result_file,
             results_version=np.asarray(SAE_RESULTS_VERSION),
+            num_features=np.asarray(args.num_features),
+            cv_folds=np.asarray(args.cv_folds if args.cv_folds >= 2 else 0),
             l1_coeff=np.asarray(args.l1_coeff),
             activation=np.asarray(args.activation),
             k_active=np.asarray(args.k_active or 0),

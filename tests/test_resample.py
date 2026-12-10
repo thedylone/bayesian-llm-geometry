@@ -263,6 +263,8 @@ def test_negative_resample_every_is_an_error(X):
 
 
 def test_stale_sae_caches_are_rejected(tmp_path):
+    from src.sae.base import SAE_RESULTS_VERSION
+
     train_sae = importlib.import_module("scripts.06_train_sae")
     train_mult = importlib.import_module(
         "scripts.06a_train_sae_synthetic_multiple"
@@ -287,11 +289,66 @@ def test_stale_sae_caches_are_rejected(tmp_path):
             }
         ]
     ).to_csv(stale_csv, index=False)
-    assert not train_mult._is_current_csv(str(stale_csv), 0.6, "relu", None)
+    assert not train_mult._is_current_csv(str(stale_csv), 10, 0.6, "relu", None)
+
+    # Current CSV matches only when num_features, l1_coeff, activation, k_active match
+    current_csv = tmp_path / "current_results.csv"
+    pd.DataFrame(
+        [
+            {
+                "results_version": SAE_RESULTS_VERSION,
+                "num_features": 10,
+                "l1_coeff": 0.6,
+                "activation": "relu",
+                "k_active": 0,
+                "ground_truth": "linear",
+                "n_samples": 200,
+                "dim": 20,
+                "sigma2": 0.3,
+                "sae_loss": 0.2,
+                "sae_mse": 0.1,
+                "sae_nmse": 0.05,
+                "sae_l1": 1.0,
+                "sae_L0": 2.0,
+                "scae_loss": 0.4,
+                "scae_mse": 0.3,
+                "scae_nmse": 0.15,
+                "scae_l1": 1.0,
+                "scae_L0": 1.0,
+            }
+        ]
+    ).to_csv(current_csv, index=False)
+    assert train_mult._is_current_csv(str(current_csv), 10, 0.6, "relu", None)
+    assert not train_mult._is_current_csv(
+        str(current_csv), 20, 0.6, "relu", None
+    )
 
     # Stale .npz without results_version
     stale_npz = tmp_path / "days_layer16_sae.npz"
     np.savez(stale_npz, sae_params={})
-    assert not train_sae._is_current_result(str(stale_npz), 0.6, "relu", None)
+    assert not train_sae._is_current_result(
+        str(stale_npz), 10, 0.6, "relu", None, 0
+    )
     with pytest.raises(ValueError, match="results_version"):
         plot_sae.load_sae_results(str(stale_npz))
+
+    # Current .npz matches only when num_features and cv_folds also match
+    current_npz = tmp_path / "current_sae.npz"
+    np.savez(
+        current_npz,
+        results_version=np.asarray(SAE_RESULTS_VERSION),
+        num_features=np.asarray(10),
+        cv_folds=np.asarray(0),
+        l1_coeff=np.asarray(0.6),
+        activation=np.asarray("relu"),
+        k_active=np.asarray(0),
+    )
+    assert train_sae._is_current_result(
+        str(current_npz), 10, 0.6, "relu", None, 0
+    )
+    assert not train_sae._is_current_result(
+        str(current_npz), 20, 0.6, "relu", None, 0
+    )
+    assert not train_sae._is_current_result(
+        str(current_npz), 10, 0.6, "relu", None, 5
+    )

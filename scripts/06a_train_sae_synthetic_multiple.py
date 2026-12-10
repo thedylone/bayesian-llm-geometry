@@ -37,6 +37,7 @@ METRIC_COLUMNS = (
 
 REQUIRED_COLUMNS = (
     "results_version",
+    "num_features",
     "l1_coeff",
     "activation",
     "k_active",
@@ -48,7 +49,9 @@ REQUIRED_COLUMNS = (
 )
 
 
-def _is_current_csv(results_file, l1_coeff, activation, k_active):
+def _is_current_csv(
+    results_file, num_features, l1_coeff, activation, k_active
+):
     """Return True only if results_file exists, has all REQUIRED_COLUMNS,
     and matches SAE_RESULTS_VERSION and the run hyperparameters."""
     if not os.path.exists(results_file):
@@ -60,6 +63,8 @@ def _is_current_csv(results_file, l1_coeff, activation, k_active):
     if df.empty or not set(REQUIRED_COLUMNS).issubset(df.columns):
         return False
     if not (df["results_version"] == SAE_RESULTS_VERSION).all():
+        return False
+    if not (df["num_features"] == num_features).all():
         return False
     if not (df["activation"] == activation).all():
         return False
@@ -137,6 +142,7 @@ def process_single_file(
     results_file = os.path.join(out_dir, f"{data_filename}_results.csv")
     if not force and _is_current_csv(
         results_file,
+        num_features,
         config.l1_coeff,
         model_kwargs["activation"],
         model_kwargs["k_active"],
@@ -168,6 +174,7 @@ def process_single_file(
 
     row = {
         "results_version": SAE_RESULTS_VERSION,
+        "num_features": num_features,
         "l1_coeff": config.l1_coeff,
         "activation": model_kwargs["activation"],
         "k_active": model_kwargs["k_active"] or 0,
@@ -283,7 +290,11 @@ def main():
 
     results_file = os.path.join(args.out, "sae_results.csv")
     if not args.force and _is_current_csv(
-        results_file, args.l1_coeff, args.activation, args.k_active
+        results_file,
+        args.num_features,
+        args.l1_coeff,
+        args.activation,
+        args.k_active,
     ):
         print(f"Up-to-date results found at {results_file}. Loading...")
         eval_df = pd.read_csv(results_file)
