@@ -58,7 +58,9 @@ CONCEPTS = {
             "The meeting is scheduled for {day}.",
             "She goes to the gym every {day}.",
             "The deadline falls on {day}.",
-            "{day} is my favourite day of the week.",
+            # Mid-sentence, as in every other template: a sentence-initial
+            # day is a different token (no leading space)
+            "My favourite day of the week is {day}.",
             "We always have dinner together on {day}.",
             "The report is due on {day} morning.",
             "He called me last {day}.",
