@@ -352,3 +352,34 @@ def test_stale_sae_caches_are_rejected(tmp_path):
     assert not train_sae._is_current_result(
         str(current_npz), 10, 0.6, "relu", None, 5
     )
+
+
+def test_06a_reads_saved_metadata_not_filename(tmp_path):
+    train_mult = importlib.import_module(
+        "scripts.06a_train_sae_synthetic_multiple"
+    )
+    X, truth = generate_circular(n_samples=32, dim=4, seed=1, sigma2=0.1)
+    path = tmp_path / "arbitrary_name.npz"
+    np.savez(
+        path,
+        activations=X,
+        generator="circular",
+        n_samples=32,
+        dim=4,
+        seed=1,
+        sigma2=truth["sigma2"],
+    )
+    cfg = TrainingConfig(
+        num_epochs=2, batch_size=16, lr=1e-2, resample_every=0, device="cpu"
+    )
+    row = train_mult.process_single_file(
+        str(path),
+        num_features=3,
+        out_dir=str(tmp_path),
+        config=cfg,
+        model_kwargs={"activation": "relu", "k_active": None},
+    )
+    assert row["ground_truth"] == "circular"
+    assert row["n_samples"] == 32
+    assert row["dim"] == 4
+    assert row["sigma2"] == pytest.approx(0.1)

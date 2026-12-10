@@ -152,6 +152,15 @@ def process_single_file(
     file_parts = data_filename.split("_")
     data = load_activations(activation_file)
     X = data["activations"]
+    ground_truth = (
+        str(data["generator"]) if "generator" in data else file_parts[0]
+    )
+    n_samples = int(data["n_samples"]) if "n_samples" in data else X.shape[0]
+    dim = (
+        int(data["dim"])
+        if "dim" in data
+        else int(file_parts[2].replace("d", ""))
+    )
     training_dict = {
         "X_train": X,
         "config": config,
@@ -178,10 +187,10 @@ def process_single_file(
         "l1_coeff": config.l1_coeff,
         "activation": model_kwargs["activation"],
         "k_active": model_kwargs["k_active"] or 0,
-        "ground_truth": file_parts[0],
-        "n_samples": X.shape[0],
-        "dim": int(file_parts[2].replace("d", "")),
-        "sigma2": data["sigma2"].item(),
+        "ground_truth": ground_truth,
+        "n_samples": n_samples,
+        "dim": dim,
+        "sigma2": float(data["sigma2"]),
         "sae_loss": sae_eval["loss"],
         "sae_mse": sae_eval["mse"],
         "sae_nmse": sae_eval["nmse"],
