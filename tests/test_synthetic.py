@@ -50,3 +50,37 @@ def test_sigma2_sweep_in_one_directory_does_not_skip(tmp_path):
             }
             assert data["activations"].shape == (40, 5)
             assert np.isfinite(data["activations"]).all()
+
+
+def test_04a_reads_saved_metadata_not_filename(tmp_path):
+    import importlib
+    import shutil
+
+    run_bmc_mult = importlib.import_module(
+        "scripts.04a_run_bmc_synthetic_multiple"
+    )
+    generate_for_seed(
+        seed=3, n_samples=40, dim=4, sigma2=0.1, out_dir=str(tmp_path)
+    )
+    src = tmp_path / synthetic_filename("linear", 40, 4, 0.1, 3)
+    renamed = tmp_path / "arbitrary_name.npz"
+    shutil.move(src, renamed)
+
+    row = run_bmc_mult.process_single_file(str(renamed))
+    assert row["ground_truth"] == "linear"
+    assert row["n_samples"] == 40
+    assert row["dim"] == 4
+    assert row["sigma2"] == 0.1
+
+
+def test_synthetic_metadata_legacy_fallback(tmp_path):
+    legacy = tmp_path / "circular_data_d6_s9.npz"
+    np.savez(legacy, activations=np.zeros((25, 6)), sigma2=np.asarray(0.2))
+    data = load_activations(str(legacy))
+    assert synthetic_metadata(data, str(legacy)) == {
+        "ground_truth": "circular",
+        "n_samples": 25,
+        "dim": 6,
+        "sigma2": 0.2,
+        "seed": 9,
+    }
