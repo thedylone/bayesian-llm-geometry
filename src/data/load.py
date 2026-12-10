@@ -20,3 +20,22 @@ def load_activations(
     with np.load(path, allow_pickle=True) as data:
         data_dict = dict(data)
     return data_dict
+
+
+def synthetic_metadata(data: dict) -> dict:
+    """Return generator settings saved by src.data.synthetic.generate_for_seed.
+
+    Args:
+        data: Dictionary returned by load_activations.
+
+    Returns:
+        Dictionary with ground_truth (generator name), n_samples, dim,
+        sigma2, and seed.
+    """
+    return {
+        "ground_truth": str(data["generator"]),
+        "n_samples": int(data["n_samples"]),
+        "dim": int(data["dim"]),
+        "sigma2": float(data["sigma2"]),
+        "seed": int(data["seed"]),
+    }
