@@ -2,6 +2,7 @@
 
 import dataclasses
 import os
+import sys
 import argparse
 import glob
 import concurrent.futures
@@ -173,6 +174,9 @@ def process_single_file(
         "config": config,
         "pbar_pos": pbar_pos,
         "pbar_leave": False,
+        # Nested multi-line tqdm bars rely on ANSI cursor movement that
+        # non-TTY streams (e.g. Colab cell pipes) do not render cleanly.
+        "pbar_disable": not sys.stderr.isatty(),
     }
     input_dim = X.shape[1]
 
