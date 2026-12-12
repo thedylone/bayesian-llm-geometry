@@ -102,7 +102,7 @@ def parse_args():
 
 
 def _print_eval_summary(
-    name, sae_eval, scae_eval, sae_cv=None, scae_cv=None
+    name, sae_eval, scae_eval, sae_cv=None, scae_cv=None, *, split=None
 ):
     """Print concise SAE/SCAE metrics (and optional held-out CV summary)."""
     for label, ev, cv in (
@@ -115,8 +115,10 @@ def _print_eval_summary(
             f"l1={ev['l1']:.4f}, L0={ev['info']['L0']:.2f}"
         )
         if cv is not None:
+            n_folds = len(cv["nmse"])
+            cv_tag = f"{split}, {n_folds}f" if split else f"{n_folds}f"
             line += (
-                f" | CV ({cv['split']}, {cv['folds']}f): "
+                f" | CV ({cv_tag}): "
                 f"nmse={cv['nmse_mean']:.4f}±{cv['nmse_std']:.4f}, "
                 f"L0={cv['L0_mean']:.2f}"
             )
@@ -222,14 +224,6 @@ def main():
                 groups=groups,
             )
 
-        _print_eval_summary(
-            data_filename,
-            sae_eval,
-            scae_eval,
-            extra.get("sae_held_out"),
-            extra.get("scae_held_out"),
-        )
-
         np.savez(
             result_file,
             results_version=np.asarray(SAE_RESULTS_VERSION),
@@ -245,6 +239,15 @@ def main():
             scae_history=scae_history,
             scae_eval=scae_eval,
             **extra,
+        )
+
+        _print_eval_summary(
+            data_filename,
+            sae_eval,
+            scae_eval,
+            extra.get("sae_held_out"),
+            extra.get("scae_held_out"),
+            split="grouped" if groups is not None else "random",
         )
 
 

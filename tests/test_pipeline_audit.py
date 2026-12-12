@@ -200,3 +200,53 @@ def test_annotate_eval_formats_nmse_and_l0():
     annotate_eval(ax, {"mse": 0.004, "nmse": 0.012, "l1": 0.5, "info": {"L0": 1.0}})
     assert any("nMSE: 0.012" in t.get_text() for t in ax.texts)
     plt.close(fig)
+
+
+def test_06_print_eval_summary_with_real_cross_validate(capsys):
+    from src.sae.base import TrainingConfig
+    from src.sae.heldout import cross_validate
+    from src.sae.models import SparseCircularAE, SparseLinearAE
+
+    train_sae = importlib.import_module("scripts.06_train_sae")
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(24, 4)).astype(np.float32)
+    groups = np.repeat(np.arange(4), 6)
+    cfg = TrainingConfig(num_epochs=2, batch_size=12, device="cpu", seed=0)
+
+    sae = SparseLinearAE(input_dim=4, num_features=3)
+    sae.train_model(X, config=cfg, pbar_leave=False)
+    sae_eval = sae.evaluate_np(X, config=cfg)
+
+    scae = SparseCircularAE(input_dim=4, num_features=3)
+    scae.train_model(X, config=cfg, pbar_leave=False)
+    scae_eval = scae.evaluate_np(X, config=cfg)
+
+    sae_cv = cross_validate(
+        lambda: (SparseLinearAE(input_dim=4, num_features=3), cfg),
+        X,
+        folds=2,
+        groups=groups,
+        device="cpu",
+    )
+    scae_cv = cross_validate(
+        lambda: (SparseCircularAE(input_dim=4, num_features=3), cfg),
+        X,
+        folds=2,
+        groups=groups,
+        device="cpu",
+    )
+
+    train_sae._print_eval_summary(
+        "days_layer16", sae_eval, scae_eval, sae_cv, scae_cv, split="grouped"
+    )
+    out = capsys.readouterr().out
+    assert "[days_layer16] SAE :" in out
+    assert "[days_layer16] SCAE:" in out
+    assert "CV (grouped, 2f):" in out
+
+    # Also verify cached-load call without explicit split
+    train_sae._print_eval_summary(
+        "days_layer16", sae_eval, scae_eval, sae_cv, scae_cv
+    )
+    out_cached = capsys.readouterr().out
+    assert "CV (2f):" in out_cached
