@@ -49,11 +49,22 @@ REQUIRED_COLUMNS = (
 )
 
 
+def _file_stem(path):
+    """Return filename stem without .npz extension."""
+    return os.path.basename(path).replace(".npz", "")
+
+
 def _is_current_csv(
-    results_file, num_features, l1_coeff, activation, k_active
+    results_file,
+    num_features,
+    l1_coeff,
+    activation,
+    k_active,
+    expected_files=None,
 ):
     """Return True only if results_file exists, has all REQUIRED_COLUMNS,
-    and matches SAE_RESULTS_VERSION and the run hyperparameters."""
+    matches SAE_RESULTS_VERSION and the run hyperparameters, and covers
+    expected_files (when supplied)."""
     if not os.path.exists(results_file):
         return False
     try:
@@ -61,6 +72,10 @@ def _is_current_csv(
     except (OSError, ValueError):
         return False
     if df.empty or not set(REQUIRED_COLUMNS).issubset(df.columns):
+        return False
+    if expected_files is not None and (
+        "file" not in df.columns or set(df["file"]) != set(expected_files)
+    ):
         return False
     if not (df["results_version"] == SAE_RESULTS_VERSION).all():
         return False
@@ -137,7 +152,7 @@ def process_single_file(
     force=False,
 ):
     """Worker function to process a single activation file and compute metrics."""
-    data_filename = os.path.basename(activation_file).replace(".npz", "")
+    data_filename = _file_stem(activation_file)
 
     results_file = os.path.join(out_dir, f"{data_filename}_results.csv")
     if not force and _is_current_csv(
@@ -146,6 +161,7 @@ def process_single_file(
         config.l1_coeff,
         model_kwargs["activation"],
         model_kwargs["k_active"],
+        expected_files={data_filename},
     ):
         return pd.read_csv(results_file).to_dict(orient="records")[0]
 
@@ -174,6 +190,7 @@ def process_single_file(
 
     row = {
         "results_version": SAE_RESULTS_VERSION,
+        "file": data_filename,
         "num_features": num_features,
         "l1_coeff": config.l1_coeff,
         "activation": model_kwargs["activation"],
@@ -276,6 +293,17 @@ def process_activations_to_dataframe(
     return pd.DataFrame(eval_list)
 
 
+def summarise_results(eval_df):
+    """Build flattened per-condition summary DataFrame (mean, SD, count)."""
+    dataset_columns = ["ground_truth", "n_samples", "dim", "sigma2"]
+    grouped = eval_df.groupby(dataset_columns)
+    agg_spec = {"n_datasets": ("sae_mse", "count")}
+    for col in METRIC_COLUMNS:
+        agg_spec[f"{col}_mean"] = (col, "mean")
+        agg_spec[f"{col}_std"] = (col, "std")
+    return grouped.agg(**agg_spec).reset_index()
+
+
 def main():
     """Train SAE and SCAE on synthetic datasets and output summary metrics."""
     args = parse_args()
@@ -288,6 +316,8 @@ def main():
         "k_active": args.k_active,
     }
 
+    activation_files = glob.glob(os.path.join(args.input_dir, "*.npz"))
+    expected_files = {_file_stem(f) for f in activation_files}
     results_file = os.path.join(args.out, "sae_results.csv")
     if not args.force and _is_current_csv(
         results_file,
@@ -295,11 +325,11 @@ def main():
         args.l1_coeff,
         args.activation,
         args.k_active,
+        expected_files=expected_files,
     ):
         print(f"Up-to-date results found at {results_file}. Loading...")
         eval_df = pd.read_csv(results_file)
     else:
-        activation_files = glob.glob(os.path.join(args.input_dir, "*.npz"))
         eval_df = process_activations_to_dataframe(
             activation_files,
             args.num_features,
@@ -313,14 +343,11 @@ def main():
             return
         eval_df.to_csv(results_file, index=False)
 
-    print("\nSummary Statistics:")
-    dataset_columns = ["ground_truth", "n_samples", "dim", "sigma2"]
-    summary_df = (
-        eval_df.groupby(dataset_columns)[list(METRIC_COLUMNS)]
-        .agg(["mean", "std", "count"])
-        .reset_index()
-    )
-    print(summary_df)
+    summary_df = summarise_results(eval_df)
+    summary_file = os.path.join(args.out, "sae_summary.csv")
+    summary_df.to_csv(summary_file, index=False)
+    print(f"\nSummary Statistics (saved to {summary_file}):")
+    print(summary_df.to_string(index=False))
 
 
 if __name__ == "__main__":

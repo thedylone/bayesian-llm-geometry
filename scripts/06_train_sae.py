@@ -101,6 +101,28 @@ def parse_args():
     return parser.parse_args()
 
 
+def _print_eval_summary(
+    name, sae_eval, scae_eval, sae_cv=None, scae_cv=None
+):
+    """Print concise SAE/SCAE metrics (and optional held-out CV summary)."""
+    for label, ev, cv in (
+        ("SAE ", sae_eval, sae_cv),
+        ("SCAE", scae_eval, scae_cv),
+    ):
+        line = (
+            f"  [{name}] {label}: "
+            f"mse={ev['mse']:.4f}, nmse={ev['nmse']:.4f}, "
+            f"l1={ev['l1']:.4f}, L0={ev['info']['L0']:.2f}"
+        )
+        if cv is not None:
+            line += (
+                f" | CV ({cv['split']}, {cv['folds']}f): "
+                f"nmse={cv['nmse_mean']:.4f}±{cv['nmse_std']:.4f}, "
+                f"L0={cv['L0_mean']:.2f}"
+            )
+        print(line)
+
+
 def main():
     """Train Sparse Autoencoders on LLM activations.
 
@@ -122,7 +144,7 @@ def main():
         "k_active": args.k_active,
     }
 
-    for activation_file in activation_files:
+    for activation_file in sorted(activation_files):
         data_filename = os.path.basename(activation_file).replace(".npz", "")
         result_file = os.path.join(args.out, f"{data_filename}_sae.npz")
         if not args.force and _is_current_result(
@@ -134,6 +156,18 @@ def main():
             args.cv_folds,
         ):
             print(f"Up-to-date results for {data_filename} exist. Skipping.")
+            with np.load(result_file, allow_pickle=True) as cached:
+                _print_eval_summary(
+                    data_filename,
+                    cached["sae_eval"].item(),
+                    cached["scae_eval"].item(),
+                    cached["sae_held_out"].item()
+                    if "sae_held_out" in cached
+                    else None,
+                    cached["scae_held_out"].item()
+                    if "scae_held_out" in cached
+                    else None,
+                )
             continue
         print(f"Training SAE/SCAE on {data_filename}...")
         data = load_activations(activation_file)
@@ -187,6 +221,14 @@ def main():
                 folds=args.cv_folds,
                 groups=groups,
             )
+
+        _print_eval_summary(
+            data_filename,
+            sae_eval,
+            scae_eval,
+            extra.get("sae_held_out"),
+            extra.get("scae_held_out"),
+        )
 
         np.savez(
             result_file,

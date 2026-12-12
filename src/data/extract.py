@@ -150,9 +150,10 @@ def extract_residual_stream(
             input_ids[row, : len(ids)] = ids
             attention_mask[row, : len(ids)] = 1
 
+        input_device = getattr(model, "device", device)
         outputs = model(
-            input_ids=input_ids.to(device),
-            attention_mask=attention_mask.to(device),
+            input_ids=input_ids.to(input_device),
+            attention_mask=attention_mask.to(input_device),
             output_hidden_states=True,
             use_cache=False,
         )
@@ -196,6 +197,54 @@ def build_prompts_for_concept(
     return prompts, words, template_ids
 
 
+def _resolve_hf_token(token: str | None = None) -> str | None:
+    """Resolve the HuggingFace token from explicit arg, env var, or module global."""
+    if token is not None:
+        return token
+    return os.environ.get("HF_TOKEN") or HF_TOKEN
+
+
+def load_model_and_tokenizer(
+    model_name: str,
+    device: str = "cuda",
+    dtype: torch.dtype = torch.float16,
+    token: str | None = None,
+):
+    """Load a HuggingFace CausalLM and its tokeniser once for extraction."""
+    if AutoTokenizer is None:
+        raise ImportError(
+            "The 'transformers' package is required for activation "
+            "extraction. Install it with: pip install transformers "
+            "accelerate"
+        )
+
+    hf_token = _resolve_hf_token(token)
+
+    print("Loading tokeniser…")
+    tokenizer = AutoTokenizer.from_pretrained(model_name, token=hf_token)
+    tokenizer.pad_token = tokenizer.eos_token
+
+    print(f"Loading model ({dtype})…")
+    model = AutoModelForCausalLM.from_pretrained(
+        model_name,
+        torch_dtype=dtype,
+        device_map="auto" if device == "cuda" else None,
+        output_hidden_states=True,
+        token=hf_token,
+    )
+    model.eval()
+
+    if device != "cuda":
+        model = model.to(device)
+
+    n_layers = model.config.num_hidden_layers
+    print(
+        f"  Model loaded. Layers: {n_layers}, d_model: "
+        f"{model.config.hidden_size}"
+    )
+    return model, tokenizer
+
+
 def extract_concept_activations(
     model_name: str,
     prompts: list[str],
@@ -206,6 +255,10 @@ def extract_concept_activations(
     device: str = "cuda",
     batch_size: int = 4,
     dtype: torch.dtype = torch.float16,
+    *,
+    model=None,
+    tokenizer=None,
+    token: str | None = None,
 ):
     """Full pipeline: load model → build prompts → extract → save.
 
@@ -222,41 +275,24 @@ def extract_concept_activations(
         device:      Torch device string.
         batch_size:  Forward-pass batch size.
         dtype:       Model dtype (float16 for GPU, float32 for CPU).
+        model:       Optional pre-loaded HF model (avoids reloading across concepts).
+        tokenizer:   Optional pre-loaded HF tokeniser matching `model`.
+        token:       Optional HuggingFace token (defaults to HF_TOKEN env var).
     """
     print(f"\n{'='*60}")
     print(f"  Model   : {model_name}")
     print(f"  Layer   : {layer}")
     print(f"{'='*60}\n")
 
-    if AutoTokenizer is None:
-        raise ImportError(
-            "The 'transformers' package is required for activation "
-            "extraction. Install it with: pip install transformers "
-            "accelerate"
+    if model is None or tokenizer is None:
+        model, tokenizer = load_model_and_tokenizer(
+            model_name=model_name,
+            device=device,
+            dtype=dtype,
+            token=token,
         )
 
-    # ── Load model & tokeniser ───────────────────────────────────────
-    print("Loading tokeniser…")
-    tokenizer = AutoTokenizer.from_pretrained(model_name, token=HF_TOKEN)
-    tokenizer.pad_token = tokenizer.eos_token
-
-    print(f"Loading model ({dtype})…")
-    model = AutoModelForCausalLM.from_pretrained(
-        model_name,
-        torch_dtype=dtype,
-        device_map="auto" if device == "cuda" else None,
-        output_hidden_states=True,
-    )
-    model.eval()
-
-    if device != "cuda":
-        model = model.to(device)
-
     n_layers = model.config.num_hidden_layers
-    print(
-        f"  Model loaded. Layers: {n_layers}, d_model: "
-        f"{model.config.hidden_size}"
-    )
     if layer > n_layers:
         raise ValueError(
             f"Requested layer {layer} exceeds model depth {n_layers}."

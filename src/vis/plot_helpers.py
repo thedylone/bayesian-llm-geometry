@@ -8,6 +8,7 @@ plot_helpers.py
 
 
 import os
+import shutil
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib import colors as mcolors
@@ -28,13 +29,24 @@ MARKER_KWARGS = {
 # ── Configuration ───────────────────────────────────────────────────
 
 
-def configure_plotting(poster=False):
+def configure_plotting(poster=False, usetex=None):
     """Set matplotlib rcParams for publication-quality figures.
 
     Args:
         poster: If True, use larger fonts and thicker lines suitable
                 for poster display.
+        usetex: If None (default), enable LaTeX rendering when ``latex`` is
+                available on PATH and fall back to matplotlib Computer Modern
+                mathtext otherwise.
     """
+    if usetex is None:
+        usetex = shutil.which("latex") is not None
+        if not usetex:
+            print(
+                "Note: LaTeX not found on PATH; falling back to matplotlib "
+                "mathtext (Computer Modern)."
+            )
+
     params = {
         "figure.figsize": (3, 3),
         "figure.autolayout": True,
@@ -48,9 +60,11 @@ def configure_plotting(poster=False):
         "xtick.labelsize": 6,
         "ytick.labelsize": 6,
         "legend.fontsize": 12,
-        "text.usetex": True,
-        "text.latex.preamble": r"\usepackage{amsfonts}",
+        "text.usetex": bool(usetex),
+        "mathtext.fontset": "cm",
     }
+    if usetex:
+        params["text.latex.preamble"] = r"\usepackage{amsfonts}"
     if poster:
         params = {
             **params,
