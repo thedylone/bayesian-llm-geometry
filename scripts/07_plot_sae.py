@@ -66,19 +66,19 @@ def parse_args():
 
 def load_sae_results(result_file):
     """Load SAE/SCAE results, refusing stale files from older versions."""
-    results = np.load(result_file, allow_pickle=True)
-    version = (
-        int(results["results_version"])
-        if "results_version" in results
-        else None
-    )
-    if version != SAE_RESULTS_VERSION:
-        raise ValueError(
-            f"{result_file} was written with results_version={version!r} "
-            f"(expected {SAE_RESULTS_VERSION}); re-run scripts/06_train_sae.py "
-            "to retrain under the updated constraints and per-coordinate L1."
+    with np.load(result_file, allow_pickle=True) as results:
+        version = (
+            int(results["results_version"])
+            if "results_version" in results
+            else None
         )
-    return results
+        if version != SAE_RESULTS_VERSION:
+            raise ValueError(
+                f"{result_file} was written with results_version={version!r} "
+                f"(expected {SAE_RESULTS_VERSION}); re-run scripts/06_train_sae.py "
+                "to retrain under the updated constraints and per-coordinate L1."
+            )
+        return {k: results[k] for k in results.files}
 
 
 def main():

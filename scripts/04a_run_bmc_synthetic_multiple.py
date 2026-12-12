@@ -30,9 +30,14 @@ REQUIRED_COLUMNS = (
 )
 
 
-def _is_current_csv(results_file, noise, s0):
+def _file_stem(path):
+    """Return filename stem without .npz extension."""
+    return os.path.basename(path).replace(".npz", "")
+
+
+def _is_current_csv(results_file, noise, s0, expected_files=None):
     """Return True only if results_file exists, has the required columns,
-    and matches BMC_RESULTS_VERSION, noise, and s0."""
+    matches BMC_RESULTS_VERSION, noise, and s0, and covers expected_files."""
     if not os.path.exists(results_file):
         return False
     try:
@@ -40,6 +45,10 @@ def _is_current_csv(results_file, noise, s0):
     except (OSError, ValueError):
         return False
     if df.empty or not set(REQUIRED_COLUMNS).issubset(df.columns):
+        return False
+    if expected_files is not None and (
+        "file" not in df.columns or set(df["file"]) != set(expected_files)
+    ):
         return False
     if not (df["results_version"] == BMC_RESULTS_VERSION).all():
         return False
@@ -104,6 +113,7 @@ def process_single_file(activation_file, noise="isotropic", s0=None):
     ) - circular_model.log_evidence_bic(activations, circular_params)
     return {
         "results_version": BMC_RESULTS_VERSION,
+        "file": _file_stem(activation_file),
         "noise": noise,
         "s0": np.nan if s0 is None else s0,
         "ground_truth": meta["ground_truth"],
@@ -145,6 +155,28 @@ def process_activations_to_dataframe(
     return pd.DataFrame(log_bf_list)
 
 
+def summarise_results(log_bf_df):
+    """Build per-condition summary DataFrame (mean, SD, accuracy, count)."""
+    df = log_bf_df.copy()
+    df["correct"] = np.where(
+        df["ground_truth"] == "linear", df["log_bf"] > 0, df["log_bf"] < 0
+    )
+    dataset_columns = ["ground_truth", "n_samples", "dim", "sigma2"]
+    summary_df = (
+        df.groupby(dataset_columns)
+        .agg(
+            avg_log_bf=("log_bf", "mean"),
+            std_log_bf=("log_bf", "std"),
+            avg_log_bf_bic=("log_bf_bic", "mean"),
+            std_log_bf_bic=("log_bf_bic", "std"),
+            accuracy=("correct", "mean"),
+            n_datasets=("log_bf", "count"),
+        )
+        .reset_index()
+    )
+    return summary_df
+
+
 def main():
     """Run Bayesian model comparison on synthetic datasets.
 
@@ -155,12 +187,15 @@ def main():
     print(f"Input directory: {args.input_dir}")
     print(f"Output directory: {args.out}")
     os.makedirs(args.out, exist_ok=True)
+    activation_files = glob.glob(os.path.join(args.input_dir, "*.npz"))
+    expected_files = {_file_stem(f) for f in activation_files}
     results_file = os.path.join(args.out, "bmc_results.csv")
-    if not args.force and _is_current_csv(results_file, args.noise, args.s0):
+    if not args.force and _is_current_csv(
+        results_file, args.noise, args.s0, expected_files=expected_files
+    ):
         print(f"Up-to-date results found at {results_file}. Loading...")
         log_bf_df = pd.read_csv(results_file)
     else:
-        activation_files = glob.glob(os.path.join(args.input_dir, "*.npz"))
         log_bf_df = process_activations_to_dataframe(
             activation_files, noise=args.noise, s0=args.s0
         )
@@ -168,21 +203,11 @@ def main():
             return
         log_bf_df.to_csv(results_file, index=False)
 
-    print("\nSummary Statistics:")
-    dataset_columns = ["ground_truth", "n_samples", "dim", "sigma2"]
-    summary_df = (
-        log_bf_df.groupby(dataset_columns)["log_bf"]
-        .agg(["mean", "std", "count"])
-        .reset_index()
-    )
-    summary_df = summary_df.rename(
-        columns={
-            "mean": "avg_log_bf",
-            "std": "std_log_bf",
-            "count": "n_datasets",
-        }
-    )
-    print(summary_df)
+    summary_df = summarise_results(log_bf_df)
+    summary_file = os.path.join(args.out, "bmc_summary.csv")
+    summary_df.to_csv(summary_file, index=False)
+    print(f"\nSummary Statistics (saved to {summary_file}):")
+    print(summary_df.to_string(index=False))
 
 
 if __name__ == "__main__":

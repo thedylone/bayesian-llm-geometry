@@ -59,7 +59,7 @@ def pca_reduce_activations(
     # Scores (projections onto top-k PCs) are X_c @ Vt[:k].T = U[:, :k] * S[:k]
     U, S, _ = np.linalg.svd(X_c, full_matrices=False)
 
-    k = n_components
+    k = min(n_components, S.shape[0])
     scores = U[:, :k] * S[:k]  # (N, k), variance per component = S_i^2 / N
 
     var_explained = (S[:k] ** 2).sum() / (S**2).sum()

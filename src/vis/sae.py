@@ -94,7 +94,11 @@ def annotate_eval(ax, evaluation):
         ax: Matplotlib axis.
         evaluation: Dict with evaluation metrics.
     """
-    text = f"MSE: {evaluation['mse']:.2f}, L1: {evaluation['l1']:.2f}"
+    info = evaluation.get("info") or {}
+    if "nmse" in evaluation and "L0" in info:
+        text = f"nMSE: {evaluation['nmse']:.3f}, $L_0$: {info['L0']:.2f}"
+    else:
+        text = f"MSE: {evaluation['mse']:.3f}, L1: {evaluation['l1']:.3f}"
     annotate_text(ax, text)
 
 
@@ -306,20 +310,26 @@ def plot_sae_training(sae_history: dict, scae_history: dict, *, axs=None):
 
     for ax, metric in zip(axs, ["loss", "mse", "l1"]):
         epochs = range(1, len(sae_history[metric]) + 1)
+        all_positive = True
         for history, label, col in zip(
             [sae_history, scae_history],
             ["SAE", "SCAE"],
             [C_SAE, C_SCAE],
         ):
+            vals = np.asarray(history[metric], dtype=float)
+            if vals.size == 0 or np.any(vals <= 0):
+                all_positive = False
             ax.plot(
                 epochs,
-                history[metric],
+                vals,
                 label=label,
                 color=col,
                 lw=1.5,
             )
         ax.set_ylabel(metric.upper())
-        ax.set_yscale("log")
+        if all_positive:
+            ax.set_yscale("log")
+    axs[0].legend()
     axs[-1].set_xlabel("Epoch")
 
     return axs
