@@ -7,7 +7,17 @@ name = "bayesian-llm-geometry"
 version = "0.1.0"
 description = "Two-stage Bayesian framework for Quantifying the Geometry of Concepts"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    "numpy>=1.24",
+    "matplotlib>=3.7",
+    "pandas>=2.0",
+    "tqdm",
+    "torch>=2.0",
+]
+
+[project.optional-dependencies]
+llm = ["transformers", "accelerate"]
+dev = ["pytest"]
 
 [tool.setuptools]
 include-package-data = true
@@ -15,3 +25,6 @@ include-package-data = true
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["src*", "_source*", "scripts*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

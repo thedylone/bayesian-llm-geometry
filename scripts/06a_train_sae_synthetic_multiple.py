@@ -12,7 +12,7 @@ from tqdm import tqdm
 
 from src.sae.base import SAE_RESULTS_VERSION
 from src.sae.models import ACTIVATIONS, SparseLinearAE, SparseCircularAE
-from src.data.load import load_activations
+from src.data.load import load_activations, synthetic_metadata
 
 from scripts.config import (
     DEFAULT_PROCESSED_SYNTHETIC_DIR,
@@ -149,18 +149,9 @@ def process_single_file(
     ):
         return pd.read_csv(results_file).to_dict(orient="records")[0]
 
-    file_parts = data_filename.split("_")
     data = load_activations(activation_file)
+    meta = synthetic_metadata(data, activation_file)
     X = data["activations"]
-    ground_truth = (
-        str(data["generator"]) if "generator" in data else file_parts[0]
-    )
-    n_samples = int(data["n_samples"]) if "n_samples" in data else X.shape[0]
-    dim = (
-        int(data["dim"])
-        if "dim" in data
-        else int(file_parts[2].replace("d", ""))
-    )
     training_dict = {
         "X_train": X,
         "config": config,
@@ -187,10 +178,10 @@ def process_single_file(
         "l1_coeff": config.l1_coeff,
         "activation": model_kwargs["activation"],
         "k_active": model_kwargs["k_active"] or 0,
-        "ground_truth": ground_truth,
-        "n_samples": n_samples,
-        "dim": dim,
-        "sigma2": float(data["sigma2"]),
+        "ground_truth": meta["ground_truth"],
+        "n_samples": meta["n_samples"],
+        "dim": meta["dim"],
+        "sigma2": meta["sigma2"],
         "sae_loss": sae_eval["loss"],
         "sae_mse": sae_eval["mse"],
         "sae_nmse": sae_eval["nmse"],
@@ -326,7 +317,7 @@ def main():
     dataset_columns = ["ground_truth", "n_samples", "dim", "sigma2"]
     summary_df = (
         eval_df.groupby(dataset_columns)[list(METRIC_COLUMNS)]
-        .agg(["mean", "sem", "count"])
+        .agg(["mean", "std", "count"])
         .reset_index()
     )
     print(summary_df)

@@ -36,8 +36,9 @@ def _log_integral(log_f, axes):
     values = np.asarray(log_f(grid)).reshape([len(ax) for ax in axes])
     top = values.max()
     integral = np.exp(values - top)
+    trapezoid = getattr(np, "trapezoid", None) or np.trapz
     for ax in axes:
-        integral = np.trapezoid(integral, ax, axis=0)
+        integral = trapezoid(integral, ax, axis=0)
     return top + np.log(integral)
 
 

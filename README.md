@@ -81,34 +81,51 @@ You can run the framework on synthetic data or extract actual activations from L
 
 ### Step 2: Bayesian Model Comparison (BMC)
 
-Fit the linear and circular generative models using the EM algorithm and compute the Bayes Factor via Laplace approximation.
+Fit the linear and circular generative models via MAP EM and compute the Bayes Factor via full-Hessian Laplace approximation (with $O(2)$ orbit-volume and mode-counting corrections) as well as BIC.
 
 ```bash
 python scripts/04_run_bmc.py
 python scripts/05_plot_bmc.py
-
 ```
 
-`04a_run_bmc_synthetic_multiple.py` runs BMC on multiple synthetic datasets at once, but only saves the Bayes Factor metrics, not the fitted manifolds, for getting the mean and standard deviation of the Bayes Factor across multiple runs. (Not meant for plotting.)
+Useful flags on `04_run_bmc.py` and `04a_run_bmc_synthetic_multiple.py`:
+- `--noise {isotropic,diagonal}`: isotropic ($\sigma^2 I$, default) or per-dimension diagonal noise.
+- `--s0 FLOAT`: prior scale for location parameters (default: standard deviation along PC1).
+- `--force`: recompute even when up-to-date cached results exist.
 
+`04a_run_bmc_synthetic_multiple.py` runs BMC across multiple synthetic datasets and summarises mean ± SD log Bayes Factors across seeds.
 
 ### Step 3: Train Sparse Autoencoders
 
-Train both the standard SAE and the novel Sparse Circular Autoencoder (SCAE) on the datasets.
+Train both the standard SAE (unit-norm decoder columns) and the Sparse Circular Autoencoder (SCAE, orthonormal $W_k^\top W_k = I_2$ subspaces with learned gain $g_k$), with per-coordinate L1 regularisation and dead-atom resampling.
 
 ```bash
 python scripts/06_train_sae.py
 python scripts/07_plot_sae.py
-
 ```
 
-`06a_train_sae_synthetic_multiple.py` trains SAE and SCAE on multiple synthetic datasets at once, but only saves the evaluation metrics, not the weights, for getting the mean and standard deviation of the evaluation metrics across multiple runs. (Not meant for plotting.)
+Useful flags on `06_train_sae.py` and `06a_train_sae_synthetic_multiple.py`:
+- `--l1-coeff FLOAT`: L1 sparsity weight (divided by ambient dimension $m$, default `0.6`).
+- `--activation {relu,topk}` and `--k-active INT`: ReLU + L1 (default) or fixed-$L_0$ TopK activation.
+- `--cv-folds INT` (`06_train_sae.py`): when $\ge 2$, runs template-grouped (or random for synthetic data) $k$-fold cross-validation and stores `sae_held_out` / `scae_held_out`.
+- `--force`: retrain even when up-to-date cached results exist.
+
+`06a_train_sae_synthetic_multiple.py` trains SAE and SCAE across multiple synthetic datasets and summarises `loss`, `mse`, `nmse`, `l1`, and `L0`.
 
 ---
 
 ## 📊 Reproducibility
 
-The hyperparameters for all experiments are centralized in `scripts/config.py`. The results in the paper can be reproduced using the provided hyperparameters.
+The hyperparameters for all experiments are centralised in `scripts/config.py`. Saved BMC and SAE/SCAE results record `results_version` and the run settings (`noise`, `s0`, `num_features`, `l1_coeff`, `activation`, `k_active`, `cv_folds`), so stale caches from older versions or mismatched hyperparameters are recomputed automatically (and rejected by `05_plot_bmc.py` / `07_plot_sae.py`).
+
+## 🧪 Testing
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the test suite on Python 3.10 and 3.12 with CPU-only PyTorch on pushes to `main` and pull requests.
 
 ## 📝 License & Acknowledgements
 
