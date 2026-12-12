@@ -1,5 +1,7 @@
 # Quantifying the Geometry of Concepts: A Two-Stage Bayesian Framework
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/thedylone/bayesian-llm-geometry/blob/main/notebooks/run_full_pipeline.ipynb)
+
 This codebase provides the tools to systematically evaluate and extract the geometric structure (linear vs. circular) of representations in Large Language Models (LLMs). It includes the mathematical derivations and implementations for our Bayesian Model Comparison (BMC) framework and the Sparse Circular Autoencoder (SCAE).
 
 ## 📁 Repository Structure
@@ -11,6 +13,7 @@ This codebase provides the tools to systematically evaluate and extract the geom
   - `vis/`: Visualization utilities for plotting manifolds, training curves, and evaluation metrics.
 - `scripts/`: Executable pipeline scripts for end-to-end reproduction of the paper's experiments.
   - `config.py`: Centralized configuration file for hyperparameters and paths.
+- `notebooks/`: End-to-end Google Colab runner (`run_full_pipeline.ipynb`).
 - `figures/`: Output directory where generated plots and evaluation metrics are saved.
 
 ---
@@ -20,7 +23,7 @@ This codebase provides the tools to systematically evaluate and extract the geom
 To fully reproduce the experiments detailed in the paper, the following compute resources are recommended:
 
 - **Hardware:**
-  - 1x NVIDIA A100 or V100 GPU (Minimum 16GB VRAM) for extracting Llama-3-8B-Instruct activations and training the autoencoders.
+  - 1x NVIDIA A100, L4, or V100 GPU (Minimum 16GB VRAM) for extracting Llama-3-8B-Instruct activations and training the autoencoders.
   - Standard multi-core CPU (e.g., 8+ cores, 16GB+ RAM) for the BMC
 
 - **Execution Time:**
@@ -29,6 +32,16 @@ To fully reproduce the experiments detailed in the paper, the following compute 
   - **SAE/SCAE Training:** ~2 minutes per concept (K=10 features, 5000 epochs).
 
 - **Storage:** < 200 MB of disk space for saving data, models, and figures. 5 GB for Python packages and dependencies.
+
+---
+
+## ☁️ Running on Google Colab
+
+Click the **Open in Colab** badge above (or open [`notebooks/run_full_pipeline.ipynb`](notebooks/run_full_pipeline.ipynb) in Colab) to run the full LLM + synthetic pipeline end to end:
+
+1. Select a GPU runtime (`Runtime → Change runtime type → L4` or `A100` recommended for Llama-3-8B).
+2. Add your HuggingFace token (with access to `meta-llama/Meta-Llama-3-8B-Instruct`) as a Colab Secret named `HF_TOKEN`, or enter it when prompted.
+3. Toggle options in Step 0 (`USE_GOOGLE_DRIVE`, `RUN_LLM_PIPELINE`, `RUN_SYNTHETIC_PIPELINE`, `RUN_ABLATIONS`, `INSTALL_LATEX`) and run all cells. Outputs are persisted to Google Drive and bundled into `bayesian_llm_geometry_outputs.zip`.
 
 ---
 
