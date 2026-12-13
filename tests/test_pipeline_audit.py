@@ -250,3 +250,17 @@ def test_06_print_eval_summary_with_real_cross_validate(capsys):
     )
     out_cached = capsys.readouterr().out
     assert "CV (2f):" in out_cached
+
+
+def test_train_model_pbar_disable_suppresses_stderr(capsys):
+    from src.sae.base import TrainingConfig
+    from src.sae.models import SparseLinearAE
+
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(16, 4)).astype(np.float32)
+    cfg = TrainingConfig(num_epochs=3, batch_size=8, device="cpu", seed=0)
+    sae = SparseLinearAE(input_dim=4, num_features=3)
+    capsys.readouterr()
+    sae.train_model(X, config=cfg, pbar_disable=True)
+    captured = capsys.readouterr()
+    assert captured.err == ""

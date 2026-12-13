@@ -212,6 +212,7 @@ class AutoEncoder(nn.Module, ABC):
         *,
         pbar_pos: int = 0,
         pbar_leave: bool = True,
+        pbar_disable: bool = False,
         desc: str = "Training",
     ) -> dict[str, list]:
         """Train on data.
@@ -221,6 +222,7 @@ class AutoEncoder(nn.Module, ABC):
             config: TrainingConfig; None uses defaults.
             pbar_pos: Progress bar position.
             pbar_leave: Whether to leave the progress bar after training.
+            pbar_disable: If True, disable the per-epoch progress bar.
             desc: Progress bar description.
 
         Returns:
@@ -261,6 +263,7 @@ class AutoEncoder(nn.Module, ABC):
             device=device,
             pbar_pos=pbar_pos,
             pbar_leave=pbar_leave,
+            pbar_disable=pbar_disable,
             desc=desc,
         )
 
@@ -274,6 +277,7 @@ class AutoEncoder(nn.Module, ABC):
         device: torch.device,
         pbar_pos: int = 0,
         pbar_leave: bool = True,
+        pbar_disable: bool = False,
         desc: str = "Training",
     ) -> dict[str, list]:
         """Default training loop with constraint projections, dead-atom
@@ -289,6 +293,7 @@ class AutoEncoder(nn.Module, ABC):
             unit="epoch",
             position=pbar_pos,
             leave=pbar_leave,
+            disable=pbar_disable,
         )
 
         for epoch in pbar:
